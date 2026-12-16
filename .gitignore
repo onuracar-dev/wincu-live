@@ -1,0 +1,15 @@
+.venv/
+.cu_state/
+models/
+runtime/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.gguf
+*.bin
+*.env
+.pytest_cache/
+build/
+dist/
+*.egg-info/

@@ -625,8 +625,8 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
     def __init__(
         self,
-        initial_model: str = "G-LIVE",
-        whisper_model: str = "base",
+        initial_model: str = "DS-4.1",
+        whisper_model: str = "auto",
         port: int = 8081,
         dry_run: bool = False,
         planner_provider: str | None = None,
@@ -1617,6 +1617,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
         self.planner.reload_config()
         self.gemini_planner.reload_config()
+        self.voice.reload_backend()
         self.gemini_live.reload_api_key()
         self.gemini_live.reload_settings()
         self.gemini_live.planner = self.planner if self.planner.is_configured else self.gemini_planner
@@ -1814,7 +1815,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
             self.bridge.state_changed.emit("idle", f"{self.active_model_key} hazır")
             return
 
-        _log_live(f"VOICE ({res.language}, {res.audio_sec}s, STT {res.stt_ms:.0f}ms): \"{txt}\"")
+        _log_live(f"VOICE [{res.backend}] ({res.language}, {res.audio_sec}s, STT {res.stt_ms:.0f}ms): \"{txt}\"")
 
         # Instant spoken stop keywords
         low = txt.lower().strip(".!?, ")
@@ -1822,7 +1823,8 @@ class SkydivePillWindow(QtWidgets.QWidget):
             self._handle_emergency_stop("VOICE_STOP")
             return
 
-        self.bridge.metrics_updated.emit(f"STT {res.stt_ms:.0f}ms")
+        stt_tag = "G-STT" if res.backend == "gemini_stt" else "STT"
+        self.bridge.metrics_updated.emit(f"{stt_tag} {res.stt_ms:.0f}ms")
         rt_hit = app_notes.match_routine(txt)
         if rt_hit:
             txt = str(rt_hit["goal"])
@@ -2278,7 +2280,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
 def launch_skydive_ui(
     model: str = "DS-4.1",
-    whisper_model: str = "base",
+    whisper_model: str = "auto",
     port: int = 8081,
     dry_run: bool = False,
     planner_provider: str | None = None,

@@ -1,16 +1,20 @@
-"""Low-latency local TR+EN voice capture (WASAPI-first, BT SCO friendly) + faster-whisper STT."""
+"""Low-latency TR+EN voice capture (WASAPI-first, BT SCO friendly) + Gemini Flash Cloud STT / faster-whisper turbo fallback."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import io
 import math
 import os
 import queue
 import threading
 import time
 from typing import Any, Callable
+import wave
 
 import numpy as np
+
+from . import secret_store
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
@@ -21,7 +25,20 @@ class TranscriptResult:
     stt_ms: float
     audio_sec: float
     language: str = "auto"
+    backend: str = "local"
     error: str | None = None
+
+
+def _float32_to_wav_bytes(audio: np.ndarray, sample_rate: int = 16000) -> bytes:
+    """Encode 16 kHz mono float32 audio array directly into compact in-memory PCM16 WAV bytes."""
+    pcm16 = np.clip(audio * 32767.0, -32768.0, 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
 
 
 def select_best_input_device(explicit_index: int | None = None) -> tuple[int | None, int, str]:
@@ -100,8 +117,8 @@ class LocalVoiceEngine:
 
     def __init__(
         self,
-        whisper_model: str = "base",
-        language: str | None = None,  # None = auto TR+EN; set "tr" or "en" for ~450 ms turbo STT!
+        whisper_model: str = "auto",  # "auto" = Gemini Flash STT if key set else local faster-whisper "turbo"; or "gemini" / "turbo" / "small" / "medium" / "base"
+        language: str | None = "tr",  # "tr" | "en" | None (auto TR+EN)
         compute_type: str = "int8",
         silence_threshold: float = 0.012,
         silence_end_sec: float = 0.55,
@@ -109,7 +126,8 @@ class LocalVoiceEngine:
         bt_settle_sec: float = 0.26,
         device_index: int | None = None,
     ) -> None:
-        self.whisper_model_name = whisper_model
+        self.stt_mode = (whisper_model or "auto").strip().lower()
+        self.whisper_model_name = "turbo" if self.stt_mode in ("auto", "gemini", "local") else self.stt_mode
         self.language = language
         self.compute_type = compute_type
         self.silence_threshold = silence_threshold
@@ -123,6 +141,9 @@ class LocalVoiceEngine:
         self._model_lock = threading.Lock()
         self._model_ready = threading.Event()
         self._model_error: str | None = None
+        self._gemini_client: Any = None
+        self._gemini_key_cached: str = ""
+        self._gemini_stt_model = "gemini-2.5-flash"
 
         self._recording = False
         self._hands_free = False
@@ -135,6 +156,28 @@ class LocalVoiceEngine:
         self.on_transcript: Callable[[TranscriptResult], None] | None = None
         self.on_log: Callable[[str], None] | None = None
 
+    def _use_gemini_stt(self) -> bool:
+        if self.stt_mode in ("tiny", "base", "small", "medium", "turbo", "large-v3-turbo", "local"):
+            return False
+        return bool(secret_store.get_secret("gemini"))
+
+    def reload_backend(self) -> None:
+        """Reset cached Gemini client after API key changes in Settings."""
+        self._gemini_client = None
+        self._gemini_key_cached = ""
+
+    def _get_gemini_client(self) -> Any:
+        key = secret_store.get_secret("gemini")
+        if not key:
+            return None
+        if self._gemini_client is not None and self._gemini_key_cached == key:
+            return self._gemini_client
+        from google import genai
+
+        self._gemini_client = genai.Client(api_key=key)
+        self._gemini_key_cached = key
+        return self._gemini_client
+
     def _log(self, msg: str) -> None:
         if self.on_log is not None:
             try:
@@ -143,7 +186,10 @@ class LocalVoiceEngine:
                 pass
 
     def preload_async(self) -> None:
-        """Load faster-whisper model on a background thread so UI launches instantaneously."""
+        """Warm cloud STT client (instant, 0 RAM) or load local faster-whisper on a background thread."""
+        if self._use_gemini_stt():
+            self._log(f"STT READY: Cloud {self._gemini_stt_model} (~650ms, TR+EN stüdyo kalite, 0 RAM)")
+            return
         threading.Thread(target=self._ensure_model, daemon=True).start()
 
     def _ensure_model(self) -> Any:
@@ -351,10 +397,67 @@ class LocalVoiceEngine:
             self._recording = False
             self._emit_level(0.0)
 
+    def _transcribe_gemini(self, audio: np.ndarray, dur: float) -> TranscriptResult | None:
+        """Ultra-accurate ~650 ms TR+EN speech transcription via gemini-2.5-flash (thinking_budget=0)."""
+        client = self._get_gemini_client()
+        if client is None:
+            return None
+        t0 = time.perf_counter()
+        try:
+            from google.genai import types
+
+            wav_bytes = _float32_to_wav_bytes(audio, self.TARGET_SR)
+            lang_hint = (
+                "Primary spoken language is Turkish (mixed with English app/tech names like Chrome, YouTube Music, Blender, Spotify, Discord, VS Code, Steam)."
+                if self.language == "tr"
+                else (
+                    "Primary spoken language is English."
+                    if self.language == "en"
+                    else "Spoken language is Turkish or English (understand tech/app names accurately)."
+                )
+            )
+            prompt = (
+                "You are a strict Windows 11 desktop voice-command transcriber.\n"
+                f"{lang_hint}\n"
+                "Transcribe ONLY clear human speech verbatim with proper spelling and punctuation.\n"
+                "Ignore background music, clicks, coughs, sighs, or mic noise — if there is no clear human speech, output an EMPTY string.\n"
+                "Output ONLY the spoken words. No quotes, no labels, no explanation."
+            )
+            resp = client.models.generate_content(
+                model=self._gemini_stt_model,
+                contents=[types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"), prompt],
+                config=types.GenerateContentConfig(
+                    temperature=0.0,
+                    max_output_tokens=128,
+                    thinking_config=types.ThinkingConfig(thinking_budget=0),
+                ),
+            )
+            text = (resp.text or "").strip().strip('"').strip("'").strip()
+            # Filter sentinel noise replies if model outputs literal empty markers
+            if text.lower() in ("", "empty", "(empty)", "[silence]", "[no speech]", "none", "null"):
+                text = ""
+            stt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            return TranscriptResult(
+                text=text,
+                stt_ms=stt_ms,
+                audio_sec=dur,
+                language=self.language or "auto",
+                backend="gemini_stt",
+            )
+        except Exception as exc:
+            self._log(f"Cloud STT warn (falling back to local Whisper): {secret_store.scrub_secrets(str(exc))[:140]}")
+            return None
+
     def transcribe_audio(self, audio: np.ndarray) -> TranscriptResult:
-        """Run faster-whisper INT8 transcription on 16 kHz float32 audio array (auto TR+EN)."""
+        """Transcribe 16 kHz float32 audio via Gemini Flash STT (~650ms TR+EN) or local faster-whisper turbo fallback."""
         dur = round(len(audio) / float(self.TARGET_SR), 2)
         self._emit_state("transcribing")
+
+        if self._use_gemini_stt():
+            cloud_res = self._transcribe_gemini(audio, dur)
+            if cloud_res is not None:
+                return cloud_res
+
         model = self._ensure_model()
         if model is None:
             return TranscriptResult("", 0.0, dur, error=self._model_error or "Whisper model unavailable")
@@ -364,20 +467,20 @@ class LocalVoiceEngine:
             segments, info = model.transcribe(
                 audio,
                 language=self.language,
-                beam_size=1,
+                beam_size=2,
                 best_of=1,
                 vad_filter=True,
                 vad_parameters={"min_silence_duration_ms": 280},
                 condition_on_previous_text=False,
                 initial_prompt=(
-                    "Steam, Chrome, YouTube Music, Spotify, Discord, Unreal Engine, Blender, Minecraft, VS Code, "
-                    "draw a plane, close Steam, open Chrome, play music, kapat, aç, tıkla, çiz, yaz, ara."
+                    "Chrome, YouTube Music, Spotify, Discord, Unreal Engine, Blender, Minecraft, VS Code, Steam, "
+                    "ilk sıradaki şarkıyı aç, şarkıyı başlat, kapat, aç, tıkla, çiz, yaz, ara, aşağı kaydır."
                 ),
             )
             text = " ".join(s.text.strip() for s in segments if s.text and s.text.strip()).strip()
             stt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             lang = getattr(info, "language", self.language or "auto")
-            return TranscriptResult(text=text, stt_ms=stt_ms, audio_sec=dur, language=lang)
+            return TranscriptResult(text=text, stt_ms=stt_ms, audio_sec=dur, language=lang, backend=f"local_{self.whisper_model_name}")
         except Exception as exc:
             return TranscriptResult("", round((time.perf_counter() - t0) * 1000.0, 1), dur, error=str(exc))
 

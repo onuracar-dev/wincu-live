@@ -199,6 +199,8 @@ class TestWinCUTurbo(unittest.TestCase):
         ve = voice_engine.LocalVoiceEngine(whisper_model="tiny")
         self.assertFalse(ve.is_recording)
         self.assertFalse(ve.is_hands_free)
+        wav_b = voice_engine._float32_to_wav_bytes(np.zeros(1600, dtype=np.float32), 16000)
+        self.assertTrue(wav_b.startswith(b"RIFF") and len(wav_b) > 3200)
         ve.close()
 
         mon = global_hook.SkydiveSafetyMonitor()

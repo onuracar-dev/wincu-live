@@ -29,11 +29,14 @@ RX 6700 XT / NVIDIA / Intel GPU'nda ~440 ms görsel hedefleme için:
 # .\.venv\Scripts\python.exe setup_models.py --with-4b
 ```
 
-## 4. Kısayollar, Modlar & Gizlilik
+## 4. Hazır Modlar, Kısayollar & Gizlilik
 
 ```powershell
-.\skydive.cmd                 # Normal başlatma
-.\skydive.cmd --mode guide    # Tıklamadan sadece ok/çember gösteren Guide modu
+.\skydive.cmd --preset hybrid  # Gemini Live + Lokal 0.8B GPU Sniper + Gemini Vision run_task (Önerilen)
+.\skydive.cmd --preset live    # Sadece Bulut Gemini Live (0 GB VRAM)
+.\skydive.cmd --preset fast    # Gemini Flash direkt görsel planlayıcı (Yazı / PTT)
+.\skydive.cmd --preset guide   # Tıklamadan sadece ok/çember gösteren Guide modu
+.\skydive.cmd --preset local   # %100 Lokal RX 6700 XT 0.8B (İnternetsiz / 0 API)
 ```
 
 | Kısayol / Kontrol | İşlev |

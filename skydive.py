@@ -22,12 +22,18 @@ def main(argv: list[str] | None = None) -> int:
             pass
 
     ap = argparse.ArgumentParser(description="wincu-live: Low-Latency Windows 11 Live Voice + Vision Computer-Use Dock")
-    ap.add_argument("--model", choices=["G-LIVE", "BYOM", "HAIKU", "LUNA", "0.8B", "4B", "DEMO"], default="G-LIVE", help="Starting backend mode (default: G-LIVE, auto-falls back to BYOM/DEMO if no key)")
+    ap.add_argument(
+        "--preset",
+        choices=["hybrid", "live", "fast", "guide", "local", "local-4b", "byom", "demo"],
+        default=None,
+        help="Ready-made mode preset: hybrid (Gemini Live + local 0.8B sniper), live (Gemini Live 0 VRAM), fast (Gemini Flash vision), guide (visual arrows only), local (0.8B offline), local-4b (4B offline), byom, demo",
+    )
+    ap.add_argument("--model", choices=["HYBRID", "G-LIVE", "G-FAST", "BYOM", "HAIKU", "LUNA", "0.8B", "4B", "DEMO"], default="HYBRID", help="Starting backend mode (default: HYBRID -> auto-falls back to G-LIVE/0.8B/DEMO)")
     ap.add_argument("--mode", choices=["drive", "guide", "dry_run"], default=None, help="Operating mode: drive (real input), guide (visual arrows/circles only), dry_run (preview)")
     ap.add_argument("--demo", action="store_true", help="Launch in Zero-Key Demo mode (0-API instant commands + Guide overlay showcase)")
     ap.add_argument("--doctor", action="store_true", help="Run readiness diagnostics (DXGI, WASAPI mic, local 0.8B, API keys) and exit")
     ap.add_argument("--ping", action="store_true", help="With --doctor, also send a short 16-token connectivity ping to the configured planner")
-    ap.add_argument("--stt", choices=["tiny", "base", "small", "medium"], default="base", help="Local faster-whisper STT model (used outside G-LIVE)")
+    ap.add_argument("--stt", choices=["tiny", "base", "small", "medium"], default="base", help="Local faster-whisper STT model (used outside HYBRID/G-LIVE)")
     ap.add_argument("--port", type=int, default=8081, help="Local llama-server Vulkan port")
     ap.add_argument("--running", action="store_true", help="Attach to already-running llama-server on --port")
     ap.add_argument("--dry-run", action="store_true", help="Start in safe preview mode (draws target rings without clicking)")
@@ -46,11 +52,31 @@ def main(argv: list[str] | None = None) -> int:
         print(doctor.format_doctor_report(rep))
         return 0 if rep["ok"] else 1
 
+    preset_map = {
+        "hybrid": ("HYBRID", None, False),
+        "live": ("G-LIVE", None, False),
+        "fast": ("G-FAST", None, False),
+        "guide": ("HYBRID", "guide", False),
+        "local": ("0.8B", None, False),
+        "local-4b": ("4B", None, False),
+        "byom": ("BYOM", None, False),
+        "demo": ("DEMO", None, True),
+    }
+    model = args.model
+    op_mode = args.mode
+    demo = args.demo
+    if args.preset:
+        p_model, p_mode, p_demo = preset_map[args.preset]
+        model = p_model
+        if op_mode is None and p_mode is not None:
+            op_mode = p_mode
+        demo = demo or p_demo
+
     return launch_skydive_ui(
-        model=args.model,
+        model=model,
         whisper_model=args.stt,
         port=args.port,
-        dry_run=args.dry_run or (args.mode == "dry_run"),
+        dry_run=args.dry_run or (op_mode == "dry_run"),
         planner_provider=args.provider,
         planner_url=args.planner_url,
         planner_model=args.planner_model,
@@ -60,8 +86,8 @@ def main(argv: list[str] | None = None) -> int:
         cdp_port=args.cdp_port,
         record_dir=args.record,
         use_running_server=args.running,
-        demo=args.demo,
-        operating_mode=args.mode,
+        demo=demo,
+        operating_mode=op_mode,
     )
 
 

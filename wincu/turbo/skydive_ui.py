@@ -46,11 +46,29 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 SERVER_EXE = ROOT / "runtime" / "llama-vulkan" / "llama-server.exe"
 
 MODEL_PRESETS: dict[str, dict[str, Any]] = {
+    "HYBRID": {
+        "label": "HYBRID",
+        "backend": "gemini_live",
+        "warm_sniper": True,
+        "width": 960,
+        "height": 540,
+        "desc": "Gemini Live + Lokal 0.8B GPU Sniper + Gemini Vision run_task",
+    },
     "G-LIVE": {
         "label": "G-LIVE",
         "backend": "gemini_live",
+        "warm_sniper": False,
         "width": 960,
         "height": 540,
+        "desc": "Sadece Bulut Gemini Live (0 GB VRAM)",
+    },
+    "G-FAST": {
+        "label": "G-FAST",
+        "backend": "gemini_vision",
+        "cloud_model": None,
+        "width": 960,
+        "height": 540,
+        "desc": "Gemini Flash Direkt Görsel Planlayıcı (Yazı / PTT / Guide)",
     },
     "BYOM": {
         "label": "BYOM",
@@ -58,6 +76,7 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "cloud_model": None,
         "width": 960,
         "height": 540,
+        "desc": "Özel BYOM Sağlayıcı (OpenAI / Anthropic / OpenRouter / Ollama)",
     },
     "HAIKU": {
         "label": "HAIKU",
@@ -65,6 +84,7 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "cloud_model": "claude-haiku-5-5",
         "width": 960,
         "height": 540,
+        "desc": "OpenCode Claude Haiku Vision",
     },
     "LUNA": {
         "label": "LUNA",
@@ -72,6 +92,7 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "cloud_model": "gpt-6-luna",
         "width": 800,
         "height": 450,
+        "desc": "OpenCode GPT Luna Vision",
     },
     "0.8B": {
         "label": "0.8B",
@@ -81,6 +102,7 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "mmproj": ROOT / "models" / "Holo-3.1-0.8B" / "Holo-3.1-0.8B.mmproj-Q8_0.gguf",
         "width": 1280,
         "height": 720,
+        "desc": "%100 Lokal Vulkan Hızlı Mod (~440-680 ms, 0 API)",
     },
     "4B": {
         "label": "4B",
@@ -90,16 +112,18 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "mmproj": ROOT / "models" / "Holo-3.1-4B" / "Holo-3.1-4B.mmproj-Q8_0.gguf",
         "width": 960,
         "height": 540,
+        "desc": "%100 Lokal Vulkan Offline Mod (0 API)",
     },
     "DEMO": {
         "label": "DEMO",
         "backend": "demo",
         "width": 960,
         "height": 540,
+        "desc": "Sıfır-Key Demo (0-API Anlık Komutlar + Guide Önizleme)",
     },
 }
 
-MODEL_CYCLE = ["G-LIVE", "BYOM", "HAIKU", "LUNA", "0.8B", "4B", "DEMO"]
+MODEL_CYCLE = ["HYBRID", "G-LIVE", "G-FAST", "BYOM", "HAIKU", "LUNA", "0.8B", "4B", "DEMO"]
 MODE_CYCLE = [("drive", "DRIVE"), ("guide", "GUIDE"), ("dry_run", "DRY")]
 LANG_CYCLE = [("AUTO", None), ("TR", "tr"), ("EN", "en")]
 
@@ -623,6 +647,10 @@ class SkydivePillWindow(QtWidgets.QWidget):
             model=planner_model,
             api_key=planner_key,
         )
+        self.gemini_planner = providers.UniversalVisionPlanner(
+            provider="gemini",
+            api_key=gemini_key,
+        )
         self.gemini_live = gemini_live.GeminiLiveEngine(
             api_key=gemini_key,
             model=gemini_model,
@@ -631,7 +659,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
             video_fps=2.0,
             dry_run=self.dry_run,
             speaker_muted=False,
-            planner=self.planner,
+            planner=self.planner if self.planner.is_configured else self.gemini_planner,
             cdp_port=cdp_port,
         )
         self.gemini_live.operating_mode = self.operating_mode
@@ -639,22 +667,30 @@ class SkydivePillWindow(QtWidgets.QWidget):
         self.gemini_live.hud_excluded_from_capture = self._exclude_hud_from_capture
         self._speaker_muted = False
 
-        # Smart startup selection: DEMO (explicit) -> G-LIVE -> BYOM -> local 4B/0.8B -> Zero-Key DEMO
+        # Smart startup selection: DEMO -> HYBRID (Gemini + local 0.8B) -> G-LIVE -> BYOM -> local 0.8B/4B -> DEMO
+        has_local_08 = SERVER_EXE.exists() and (MODEL_PRESETS["0.8B"]["model"].exists() or MODEL_PRESETS["0.8B"]["fallback_model"].exists())
+        has_local_4b = SERVER_EXE.exists() and MODEL_PRESETS["4B"]["model"].exists()
         if demo:
             initial_model = "DEMO"
         elif initial_model not in MODEL_PRESETS:
+            initial_model = "HYBRID" if has_local_08 else "G-LIVE"
+        if initial_model == "HYBRID" and not has_local_08 and self.gemini_live.is_configured:
             initial_model = "G-LIVE"
-        if initial_model == "G-LIVE" and not self.gemini_live.is_configured:
+        if MODEL_PRESETS[initial_model]["backend"] in ("gemini_live", "gemini_vision") and not self.gemini_live.is_configured:
             if self.planner.is_configured:
                 initial_model = "BYOM"
-            elif MODEL_PRESETS["4B"]["model"].exists():
-                initial_model = "4B"
-            elif MODEL_PRESETS["0.8B"]["model"].exists():
+            elif has_local_08:
                 initial_model = "0.8B"
+            elif has_local_4b:
+                initial_model = "4B"
             else:
                 initial_model = "DEMO"
         elif MODEL_PRESETS[initial_model]["backend"] == "byom" and not self.planner.is_configured:
-            initial_model = "G-LIVE" if self.gemini_live.is_configured else "DEMO"
+            initial_model = ("HYBRID" if has_local_08 else "G-LIVE") if self.gemini_live.is_configured else ("0.8B" if has_local_08 else "DEMO")
+        elif MODEL_PRESETS[initial_model]["backend"] == "local":
+            mp = MODEL_PRESETS[initial_model]
+            if not (SERVER_EXE.exists() and (mp["model"].exists() or mp["fallback_model"].exists())):
+                initial_model = "G-LIVE" if self.gemini_live.is_configured else "DEMO"
 
         self.active_model_key = initial_model
         self._lang_idx = 0  # AUTO | TR | EN
@@ -855,7 +891,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
         self.btn_model = QtWidgets.QPushButton(self.active_model_key)
         self.btn_model.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
-        self.btn_model.setToolTip("Mod değiştir: G-LIVE (Canlı Ses+Video + 0.8B Sniper) → HAIKU → LUNA → 0.8B → 4B")
+        self.btn_model.setToolTip("Hazır modlar: HYBRID (Gemini Live + 0.8B Sniper) → G-LIVE (0 VRAM) → G-FAST (Gemini Flash) → 0.8B / 4B (Lokal) → DEMO")
         self.btn_model.clicked.connect(self._toggle_model)
         cl.addWidget(self.btn_model)
 
@@ -970,9 +1006,12 @@ class SkydivePillWindow(QtWidgets.QWidget):
             self.btn_dry.setProperty("kind", "live_ok")
         self.btn_dry.style().polish(self.btn_dry)
 
+    def _is_live_preset(self) -> bool:
+        return MODEL_PRESETS.get(self.active_model_key, {}).get("backend") == "gemini_live"
+
     def _sync_mode_buttons(self) -> None:
-        """Keep dock razor-clean: hide Whisper/CDP/PTT dev toggles when running native G-LIVE or DEMO."""
-        is_live = (self.active_model_key == "G-LIVE")
+        """Keep dock razor-clean: hide Whisper/CDP/PTT dev toggles when running native HYBRID/G-LIVE or DEMO."""
+        is_live = self._is_live_preset()
         is_demo = (self.active_model_key == "DEMO")
         self.btn_spk.setVisible(is_live)
         self.btn_lang.setVisible(not is_live and not is_demo)
@@ -1174,15 +1213,24 @@ class SkydivePillWindow(QtWidgets.QWidget):
             self.gemini_live.stop()
 
         if is_live:
+            want_sniper = bool(preset.get("warm_sniper", False)) and bool(self._settings.get("auto_warm_sniper", True))
+
             def _start_live() -> None:
                 self.gemini_live.dry_run = self.dry_run
+                if not want_sniper:
+                    self.gemini_live.set_sniper_url(None)
+                    with self._server_lock:
+                        if self._server_mgr is not None:
+                            self._server_mgr.stop()
+                            self._server_mgr = None
+                            self._running_local_key = None
                 ok = self.gemini_live.start()
                 self._server_ready = ok
 
             def _warm_local_sniper() -> None:
-                """Warm RX 6700 XT Holo-3.1-0.8B Vulkan sniper (~1 GB VRAM, ~450 ms) in background without blocking G-LIVE."""
+                """Warm RX 6700 XT Holo-3.1-0.8B Vulkan sniper (~1 GB VRAM, ~450 ms) in background without blocking HYBRID."""
                 with self._server_lock:
-                    if self.active_model_key != "G-LIVE":
+                    if self.active_model_key != key:
                         return
                     # Reuse already-running 0.8B server instantly (0 ms reload)
                     if self._server_mgr is not None and self._running_local_key == "0.8B":
@@ -1206,7 +1254,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                     m_path = sp["model"] if sp["model"].exists() else sp["fallback_model"]
                     mm_path = sp["mmproj"]
                     if not SERVER_EXE.exists() or not m_path.exists():
-                        _log_live("SNIPER INFO: local 0.8B not found -> smart_click will use UIA + Haiku fallback")
+                        _log_live("SNIPER INFO: local 0.8B not found -> smart_click will use UIA + cloud fallback")
                         return
                     try:
                         _log_live(f"SNIPER warming local 0.8B ({m_path.name}, ctx=2048) on :{self.port} ...")
@@ -1220,7 +1268,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                             flash_attn="on",
                         )
                         mgr.start(wait_timeout=90.0, log_path=ROOT / ".cu_state" / "skydive_sniper_0.8B.log")
-                        if self._closing or self.active_model_key != "G-LIVE":
+                        if self._closing or self.active_model_key != key:
                             mgr.stop()
                             return
                         self._server_mgr = mgr
@@ -1228,10 +1276,10 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         self.gemini_live.set_sniper_url(f"http://127.0.0.1:{self.port}/v1")
                         _log_live(f"SNIPER READY: local Holo-3.1-0.8B Vulkan on http://127.0.0.1:{self.port}/v1 (~450ms)")
                     except Exception as exc:
-                        _log_live(f"SNIPER WARN (local 0.8B unavailable, using UIA+Haiku fallback): {exc}")
+                        _log_live(f"SNIPER WARN (local 0.8B unavailable, using UIA+cloud fallback): {exc}")
 
             threading.Thread(target=_start_live, daemon=True).start()
-            if self._settings.get("auto_warm_sniper", True):
+            if want_sniper:
                 threading.Thread(target=_warm_local_sniper, daemon=True).start()
             return
 
@@ -1247,23 +1295,24 @@ class SkydivePillWindow(QtWidgets.QWidget):
             self.bridge.state_changed.emit("idle", "DEMO · ✎ yaz veya ⚙ key ekle")
             return
 
-        # Preload Whisper lazily if user switched away from G-LIVE / DEMO
+        # Preload Whisper lazily if user switched away from HYBRID / G-LIVE / DEMO
         self.voice.preload_async()
 
-        # Universal BYOM Direct-Vision cloud/local models (Gemini / OpenCode / OpenAI / Anthropic / OpenRouter / Ollama / LM Studio)
-        if preset["backend"] == "byom":
+        # Universal BYOM or Gemini Flash Direct-Vision models
+        if preset["backend"] in ("byom", "gemini_vision"):
             def _cloud_ready() -> None:
                 with self._server_lock:
                     if self._server_mgr is not None:
                         self._server_mgr.stop()
                         self._server_mgr = None
                         self._running_local_key = None
-                self.planner.reload_config()
-                if self.planner.is_configured:
+                pl = self.gemini_planner if preset["backend"] == "gemini_vision" else self.planner
+                pl.reload_config()
+                if pl.is_configured:
                     self._server_ready = True
-                    mdl_name = preset["cloud_model"] or self.planner.model
-                    _log_live(f"MODE READY: {key} ({self.planner.provider}:{mdl_name} Direct Vision {preset['width']}x{preset['height']})")
-                    self.bridge.state_changed.emit("idle", f"{key} ({self.planner.provider}) · Ctrl+Space")
+                    mdl_name = preset.get("cloud_model") or pl.model
+                    _log_live(f"MODE READY: {key} ({pl.provider}:{mdl_name} Direct Vision {preset['width']}x{preset['height']})")
+                    self.bridge.state_changed.emit("idle", f"{key} ({pl.provider}) · Ctrl+Space")
                 else:
                     self._server_ready = False
                     self.bridge.state_changed.emit("stopped", "Key eksik · ⚙ Ayarlar'dan ekle")
@@ -1347,19 +1396,26 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
     def _toggle_model(self) -> None:
         self._cancel_agent()
+        has_local_08 = SERVER_EXE.exists() and (MODEL_PRESETS["0.8B"]["model"].exists() or MODEL_PRESETS["0.8B"]["fallback_model"].exists())
         avail = []
         for k in MODEL_CYCLE:
             b = MODEL_PRESETS[k]["backend"]
             if b == "demo":
                 avail.append(k)
             elif b == "local":
-                if MODEL_PRESETS[k]["model"].exists() or MODEL_PRESETS[k]["fallback_model"].exists():
+                if SERVER_EXE.exists() and (MODEL_PRESETS[k]["model"].exists() or MODEL_PRESETS[k]["fallback_model"].exists()):
                     avail.append(k)
+            elif b == "gemini_vision" and self.gemini_planner.is_configured:
+                avail.append(k)
             elif b == "byom" and self.planner.is_configured:
                 if k in ("HAIKU", "LUNA") and self.planner.provider != "opencode":
                     continue
+                if k == "BYOM" and self.planner.provider == "gemini":
+                    continue  # G-FAST already provides clean Gemini Flash Vision
                 avail.append(k)
             elif b == "gemini_live" and self.gemini_live.is_configured:
+                if k == "HYBRID" and not has_local_08:
+                    continue  # Show HYBRID when local 0.8B sniper is installed
                 avail.append(k)
         if not avail:
             avail = ["DEMO"]
@@ -1437,8 +1493,10 @@ class SkydivePillWindow(QtWidgets.QWidget):
         privacy_guard.apply_exclude_from_capture(int(self.overlay.winId()), enable=self._exclude_hud_from_capture)
 
         self.planner.reload_config()
+        self.gemini_planner.reload_config()
         self.gemini_live.reload_api_key()
         self.gemini_live.reload_settings()
+        self.gemini_live._planner = self.planner if self.planner.is_configured else self.gemini_planner
         self.gemini_live.dry_run = self.dry_run
         self.gemini_live.operating_mode = self.operating_mode
         self.gemini_live.safety_level = self.safety_level
@@ -1446,15 +1504,16 @@ class SkydivePillWindow(QtWidgets.QWidget):
         _log_live(f"SETTINGS APPLIED: mode={self.operating_mode} safety={self.safety_level} planner={self.planner.provider}:{self.planner.model} hud_hidden={self._exclude_hud_from_capture}")
 
         # Auto-upgrade out of DEMO if user just added a Gemini or BYOM key!
+        has_local_08 = SERVER_EXE.exists() and (MODEL_PRESETS["0.8B"]["model"].exists() or MODEL_PRESETS["0.8B"]["fallback_model"].exists())
         if self.active_model_key == "DEMO":
             if self.gemini_live.is_configured:
-                self.active_model_key = "G-LIVE"
+                self.active_model_key = "HYBRID" if has_local_08 else "G-LIVE"
             elif self.planner.is_configured:
                 self.active_model_key = "BYOM"
             self.btn_model.setText(self.active_model_key)
             self._launch_model_async(self.active_model_key)
-        elif self.active_model_key == "G-LIVE" and self.gemini_live.is_configured and not self.gemini_live.is_running:
-            self._launch_model_async("G-LIVE")
+        elif self._is_live_preset() and self.gemini_live.is_configured and not self.gemini_live.is_running:
+            self._launch_model_async(self.active_model_key)
 
     # ---- Inline Risk Confirmation Pill (Thread-Safe Fail-Closed) ----
 
@@ -1594,7 +1653,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
         if self._try_instant_or_demo(cmd):
             return
         # 2. Otherwise dispatch to Live WebSocket or active BYOM/local agent
-        if self.active_model_key == "G-LIVE" and self.gemini_live.is_running:
+        if self._is_live_preset() and self.gemini_live.is_running:
             QtCore.QTimer.singleShot(45, lambda c=cmd: self.gemini_live.send_text(c))
         else:
             QtCore.QTimer.singleShot(45, lambda c=cmd: self._dispatch_goal(c))
@@ -1603,9 +1662,9 @@ class SkydivePillWindow(QtWidgets.QWidget):
         if self.active_model_key == "DEMO":
             self._try_instant_or_demo("demo guide")
             return
-        if self.active_model_key == "G-LIVE":
+        if self._is_live_preset():
             if not self.gemini_live.is_running:
-                self._launch_model_async("G-LIVE")
+                self._launch_model_async(self.active_model_key)
             else:
                 self.gemini_live.set_mic_enabled(not self.gemini_live.mic_enabled)
             return
@@ -1653,7 +1712,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
     def _handle_emergency_stop(self, reason: str) -> None:
         self._cancel_agent()
-        if self.active_model_key == "G-LIVE" and self.gemini_live.is_running:
+        if self._is_live_preset() and self.gemini_live.is_running:
             self.gemini_live.set_mic_enabled(False)
             self.gemini_live._player.flush()
         if self.voice.is_recording and not self.voice.is_hands_free:
@@ -1687,7 +1746,8 @@ class SkydivePillWindow(QtWidgets.QWidget):
         op_mode = self.operating_mode
         dry = self.dry_run or (op_mode == "dry_run")
         model_label = self.active_model_key
-        is_cloud_vision = (preset["backend"] == "byom")
+        is_cloud_vision = preset["backend"] in ("byom", "gemini_vision")
+        active_planner = self.gemini_planner if preset["backend"] == "gemini_vision" else self.planner
         _log_live(f"GOAL start [{model_label} {width}x{height} mode={op_mode} dry={dry}]: \"{goal}\"")
 
         def _run_agent() -> None:
@@ -1720,8 +1780,8 @@ class SkydivePillWindow(QtWidgets.QWidget):
                 return self._is_point_in_pill_cache(sx, sy)
 
             try:
-                # ---- PATH A: Universal BYOM Direct-Vision Agent (Gemini / OpenCode / OpenAI / Anthropic / OpenRouter / Ollama) ----
-                if is_cloud_vision and self.planner.is_configured:
+                # ---- PATH A: Universal BYOM / Gemini Flash Direct-Vision Agent ----
+                if is_cloud_vision and active_planner.is_configured:
                     # In GUIDE mode, locate and draw glowing Guide ink without clicking!
                     if op_mode == "guide":
                         self.bridge.state_changed.emit("thinking", f"Guide · “{goal[:26]}”")
@@ -1738,7 +1798,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         fg_hwnd = int(win32_core.user32.GetForegroundWindow() or 0)
                         fg_win = win32_core.get_window_info(fg_hwnd) if fg_hwnd else None
                         fg_title = (fg_win or {}).get("title", "") or (fg_win or {}).get("process", "")
-                        gres = self.planner.guide_visual(goal=goal, image_b64=img_b64, active_window=fg_title, model_override=preset.get("cloud_model"))
+                        gres = active_planner.guide_visual(goal=goal, image_b64=img_b64, active_window=fg_title, model_override=preset.get("cloud_model"))
                         tot_ms = round((time.perf_counter() - t0) * 1000.0, 0)
                         self.bridge.metrics_updated.emit(f"{tot_ms:.0f}ms · GUIDE")
                         if gres.get("found") and gres.get("x") is not None and gres.get("y") is not None:
@@ -1790,7 +1850,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                             if dom and dom.get("count", 0) > 0:
                                 dom_preview = dom.get("compact", "")
 
-                        steps, meta = self.planner.act_visual(
+                        steps, meta = active_planner.act_visual(
                             goal=goal,
                             image_b64=img_b64,
                             active_window=fg_title,
@@ -2024,6 +2084,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
         self.voice.close()
         self.safety.stop()
         self.planner.close()
+        self.gemini_planner.close()
         self.overlay.close()
         with self._server_lock:
             if self._server_mgr is not None:
@@ -2033,7 +2094,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
 
 def launch_skydive_ui(
-    model: str = "G-LIVE",
+    model: str = "HYBRID",
     whisper_model: str = "base",
     port: int = 8081,
     dry_run: bool = False,

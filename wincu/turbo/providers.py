@@ -266,6 +266,13 @@ class UniversalVisionPlanner:
         if self.provider == "opencode":
             fb = "claude-haiku-5-5" if primary == "gpt-6-luna" else "gpt-6-luna"
             return [primary, fb]
+        if self.provider == "gemini":
+            cands = [primary, "gemini-3.1-flash-lite-preview", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
+            out: list[str] = []
+            for c in cands:
+                if c and c not in out:
+                    out.append(c)
+            return out
         return [primary]
 
     def act_visual(
@@ -306,6 +313,8 @@ class UniversalVisionPlanner:
                 )
                 steps = opencode_planner.parse_plan_json(raw)
                 if steps:
+                    if not model_override and mdl != self.model:
+                        self.model = mdl
                     return steps, meta
                 last_err = f"Empty/unparseable output from {mdl}: {raw[:120]}"
             except Exception as exc:
@@ -333,8 +342,12 @@ class UniversalVisionPlanner:
                 )
                 obj = opencode_planner._parse_json_object(raw) or {}
                 if obj.get("found") is False:
+                    if not model_override and mdl != self.model:
+                        self.model = mdl
                     return {"found": False, "model": mdl, "wall_ms": meta["wall_ms"], "raw": raw}
                 if obj.get("x") is not None and obj.get("y") is not None:
+                    if not model_override and mdl != self.model:
+                        self.model = mdl
                     return {
                         "found": True,
                         "x": float(obj["x"]),
@@ -357,28 +370,36 @@ class UniversalVisionPlanner:
         model_override: str | None = None,
     ) -> dict[str, Any]:
         """Guide Mode visual tutor: locates the button/region and returns overlay arrow/circle/callout without acting."""
-        raw, meta = self._call_chat(
-            system_prompt=GUIDE_SYSTEM_PROMPT,
-            user_text=f"Active window: {active_window or 'Desktop'}\nUser asks: {goal}\nReturn ONLY compact JSON:",
-            image_b64=image_b64,
-            model_override=model_override,
-            max_tokens=220,
-            temperature=0.0,
-        )
-        obj = opencode_planner._parse_json_object(raw) or {"found": False, "explanation": raw[:180]}
-        return {
-            "ok": True,
-            "found": bool(obj.get("found", obj.get("x") is not None)),
-            "shape": str(obj.get("shape", "arrow")),
-            "x": float(obj["x"]) if obj.get("x") is not None else None,
-            "y": float(obj["y"]) if obj.get("y") is not None else None,
-            "w": float(obj.get("w", 90)),
-            "h": float(obj.get("h", 40)),
-            "label": str(obj.get("label", goal[:28])),
-            "explanation": str(obj.get("explanation", "")),
-            "model": meta["model"],
-            "wall_ms": meta["wall_ms"],
-        }
+        last_err = ""
+        for mdl in self._model_candidates(model_override):
+            try:
+                raw, meta = self._call_chat(
+                    system_prompt=GUIDE_SYSTEM_PROMPT,
+                    user_text=f"Active window: {active_window or 'Desktop'}\nUser asks: {goal}\nReturn ONLY compact JSON:",
+                    image_b64=image_b64,
+                    model_override=mdl,
+                    max_tokens=220,
+                    temperature=0.0,
+                )
+                if not model_override and mdl != self.model:
+                    self.model = mdl
+                obj = opencode_planner._parse_json_object(raw) or {"found": False, "explanation": raw[:180]}
+                return {
+                    "ok": True,
+                    "found": bool(obj.get("found", obj.get("x") is not None)),
+                    "shape": str(obj.get("shape", "arrow")),
+                    "x": float(obj["x"]) if obj.get("x") is not None else None,
+                    "y": float(obj["y"]) if obj.get("y") is not None else None,
+                    "w": float(obj.get("w", 90)),
+                    "h": float(obj.get("h", 40)),
+                    "label": str(obj.get("label", goal[:28])),
+                    "explanation": str(obj.get("explanation", "")),
+                    "model": meta["model"],
+                    "wall_ms": meta["wall_ms"],
+                }
+            except Exception as exc:
+                last_err = str(exc)
+        raise RuntimeError(last_err)
 
     def advise_visual(
         self,
@@ -422,17 +443,23 @@ class UniversalVisionPlanner:
 
     def ping(self) -> dict[str, Any]:
         """Short 16-token text connectivity check for `wincu-live doctor --ping`."""
-        try:
-            raw, meta = self._call_chat(
-                system_prompt="Reply with only OK.",
-                user_text="ping",
-                image_b64=None,
-                max_tokens=16,
-                temperature=0.0,
-            )
-            return {"ok": bool(raw), "provider": self.provider, "model": meta["model"], "wall_ms": meta["wall_ms"], "reply": raw[:32]}
-        except Exception as exc:
-            return {"ok": False, "provider": self.provider, "model": self.model, "error": str(exc)[:180]}
+        last_err = ""
+        for mdl in self._model_candidates(None):
+            try:
+                raw, meta = self._call_chat(
+                    system_prompt="Reply with only OK.",
+                    user_text="ping",
+                    image_b64=None,
+                    model_override=mdl,
+                    max_tokens=16,
+                    temperature=0.0,
+                )
+                if mdl != self.model:
+                    self.model = mdl
+                return {"ok": bool(raw), "provider": self.provider, "model": meta["model"], "wall_ms": meta["wall_ms"], "reply": raw[:32]}
+            except Exception as exc:
+                last_err = str(exc)[:180]
+        return {"ok": False, "provider": self.provider, "model": self.model, "error": last_err}
 
     def list_local_models(self) -> list[str]:
         """Discover live model IDs from local Ollama / LM Studio / llama-server `/models`."""

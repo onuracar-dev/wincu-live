@@ -202,6 +202,9 @@ class TestWinCUTurbo(unittest.TestCase):
         mon.notify_agent_cursor(500, 500)
         self.assertEqual(mon._expected_cursor, (500, 500))
 
+        self.assertIn("HYBRID", skydive_ui.MODEL_PRESETS)
+        self.assertIn("G-LIVE", skydive_ui.MODEL_PRESETS)
+        self.assertIn("G-FAST", skydive_ui.MODEL_PRESETS)
         self.assertIn("0.8B", skydive_ui.MODEL_PRESETS)
         self.assertIn("4B", skydive_ui.MODEL_PRESETS)
         self.assertIn("BYOM", skydive_ui.MODEL_PRESETS)

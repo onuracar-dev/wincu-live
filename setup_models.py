@@ -27,15 +27,19 @@ def download_llama_vulkan(force: bool = False) -> Path:
 
     print("[1/2] Fetching latest Windows Vulkan release from ggml-org/llama.cpp ...")
     with httpx.Client(timeout=120.0, follow_redirects=True) as client:
-        rel = client.get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+        rel = client.get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=8")
         rel.raise_for_status()
-        assets = rel.json().get("assets", [])
-        match = next(
-            (a for a in assets if "win-vulkan-x64.zip" in a.get("name", "").lower()),
-            None,
-        )
+        releases = rel.json()
+        match = None
+        for r in releases:
+            for a in r.get("assets", []):
+                if "win-vulkan-x64.zip" in a.get("name", "").lower():
+                    match = a
+                    break
+            if match:
+                break
         if not match:
-            raise RuntimeError("Could not find win-vulkan-x64.zip in latest llama.cpp release.")
+            raise RuntimeError("Could not find win-vulkan-x64.zip in recent llama.cpp releases.")
 
         url = match["browser_download_url"]
         print(f"      Downloading {match['name']} ({match.get('size', 0) / (1024 * 1024):.1f} MB) ...")

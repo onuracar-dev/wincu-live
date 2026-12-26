@@ -138,11 +138,14 @@ Click the dots (or type `demo` in `Ctrl+Shift+Space`) to watch the **Guide Mode*
   # .\.venv\Scripts\python.exe setup_models.py --with-4b
   ```
 
-### 4. Launch & Inspect Diagnostics
+### 4. Ready-Made Launch Presets & Diagnostics
 
 ```powershell
-.\skydive.cmd                       # Default live floating dock (auto-selects G-LIVE / BYOM / DEMO)
-.\skydive.cmd --mode guide          # Start in visual-coaching Guide mode (zero real clicks)
+.\skydive.cmd --preset hybrid       # Gemini Live + local RX/Vulkan 0.8B sniper (~440ms) + Gemini Vision run_task
+.\skydive.cmd --preset live         # Cloud-only Gemini Live (0 GB VRAM)
+.\skydive.cmd --preset fast         # Gemini Flash direct multi-step visual agent (text/PTT)
+.\skydive.cmd --preset guide        # Visual-coaching Guide mode (glowing arrows/circles, 0 real clicks)
+.\skydive.cmd --preset local        # 100% local offline Holo-3.1-0.8B (0 API, 0 internet)
 .\turbo.cmd doctor --ping           # Verify DXGI, WASAPI mic, local 0.8B, Ollama/CDP & live API ping
 .\turbo.cmd replay --limit 20       # Six-clock latency table (capture / redact / infer / safety / dispatch / total + p50/p95)
 .\turbo.cmd notes add Blender "Use F3 search for operators; confirm with Delete"

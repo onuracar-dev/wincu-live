@@ -16,7 +16,18 @@ from typing import Any, Callable
 import numpy as np
 
 from .. import state, win32_core
-from . import action_dsl, dxgi_capture, fast_input, live_dom_uia, vlm_client, voice_engine
+from . import (
+    action_dsl,
+    dxgi_capture,
+    fast_input,
+    live_dom_uia,
+    privacy_guard,
+    safety_gate,
+    secret_store,
+    telemetry,
+    vlm_client,
+    voice_engine,
+)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_GEMINI_ENV = ROOT / ".cu_state" / "gemini.env"
@@ -62,7 +73,9 @@ ROUTING RULES (FAST REFLEX vs CLOSED-LOOP AUTONOMOUS AGENT):
 4. CLOSING APPS:
    - Normal close: `close_window(target="...")`.
    - User says "don't save / kaydetmeden kapat / zorla kapat" OR a Save/Leave Site dialog blocks closing: `close_window(target="...", force=True)` (<3 ms!).
-5. SAFETY & ANTI-HALLUCINATION:
+5. GUIDE MODE & VISUAL POINTER (`guide_point`):
+   - If the user asks "nerede bu buton? / göster / how do I ...?" OR if you receive `guide_mode_read_only`, NEVER click or type — call `guide_point(x, y, shape="arrow"|"circle"|"box", label="...")` to draw a glowing pointer/circle/callout right on the screen!
+6. SAFETY & ANTI-HALLUCINATION:
    - NEVER click the dark obsidian floating dots dock at the TOP CENTER of the screen (`y <= 60`).
    - NEVER close Antigravity or Skydive Turbo's console window.
    - If the user says "close yourself" / "kendini kapat", call `quit_self`.
@@ -142,6 +155,7 @@ def ensure_gemini_env_template() -> Path:
 
 def load_gemini_config(explicit_key: str | None = None, explicit_model: str | None = None) -> dict[str, str]:
     ensure_gemini_env_template()
+    settings = secret_store.load_settings()
     env_vals: dict[str, str] = {}
     if DEFAULT_GEMINI_ENV.exists():
         for raw_line in DEFAULT_GEMINI_ENV.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -151,14 +165,10 @@ def load_gemini_config(explicit_key: str | None = None, explicit_model: str | No
             k, v = line.split("=", 1)
             env_vals[k.strip()] = v.strip().strip('"').strip("'")
 
-    api_key = (
-        (explicit_key or "").strip()
-        or os.environ.get("GEMINI_API_KEY", "").strip()
-        or os.environ.get("GOOGLE_API_KEY", "").strip()
-        or env_vals.get("GEMINI_API_KEY", "").strip()
-    )
+    api_key = secret_store.get_secret("gemini", explicit=explicit_key) or env_vals.get("GEMINI_API_KEY", "").strip()
     model = (
         (explicit_model or "").strip()
+        or str(settings.get("live_model") or "").strip()
         or os.environ.get("GEMINI_LIVE_MODEL", "").strip()
         or env_vals.get("GEMINI_LIVE_MODEL", "").strip()
     )
@@ -203,6 +213,40 @@ def _build_tool_declarations() -> list[dict[str, Any]]:
     return [
         {
             "function_declarations": [
+                {
+                    "name": "guide_point",
+                    "description": "Draw a non-intrusive glowing Guide overlay (arrow, circle, or box with callout label) on screen to show the user where to click WITHOUT touching mouse or keyboard. Required in GUIDE mode or when the user asks 'where is ... / göster'.",
+                    "parameters": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "x": {"type": "INTEGER", "description": "Target center X in 0..999 coords"},
+                            "y": {"type": "INTEGER", "description": "Target center Y in 0..999 coords"},
+                            "shape": {"type": "STRING", "description": "arrow, circle, or box"},
+                            "label": {"type": "STRING", "description": "Short helpful callout text"},
+                            "w": {"type": "INTEGER", "description": "Optional box width in pixels"},
+                            "h": {"type": "INTEGER", "description": "Optional box height in pixels"},
+                        },
+                        "required": ["x", "y"],
+                    },
+                },
+                {
+                    "name": "minimize_window",
+                    "description": "Minimize an open window to the taskbar instantly via Win32 ShowWindow.",
+                    "parameters": {
+                        "type": "OBJECT",
+                        "properties": {"target": {"type": "STRING"}},
+                        "required": ["target"],
+                    },
+                },
+                {
+                    "name": "maximize_window",
+                    "description": "Maximize an open window instantly via Win32 ShowWindow.",
+                    "parameters": {
+                        "type": "OBJECT",
+                        "properties": {"target": {"type": "STRING"}},
+                        "required": ["target"],
+                    },
+                },
                 {
                     "name": "run_task",
                     "description": "Autonomous closed-loop multi-step visual agent (1-pixel accuracy, verifies screenshot after EVERY step). ALWAYS use this for: (1) any 2 to 15+ chained steps in one request, (2) Blender 3D / Unreal / Photoshop operations, (3) exact YouTube/YouTube Music timestamp seeking, (4) drawing, or (5) when a single reflex attempt failed!",
@@ -537,10 +581,17 @@ class GeminiLiveEngine:
         self.video_height = video_height
         self.video_fps = video_fps
         self.dry_run = dry_run
+        self.operating_mode = "dry_run" if dry_run else "drive"  # drive | guide | dry_run
+        self.safety_level = "auto"  # safe | auto | turbo
+        self.hud_excluded_from_capture = True
+        self.privacy_redact_passwords = True
+        self.private_app = ""
+        self.excluded_apps: list[str] = []
         self._sniper_url: str | None = sniper_url
         self._sniper_lock = threading.Lock()
         self.planner = planner
         self.cdp_port = cdp_port
+        self._resume_handle: str | None = None
 
         self._running = False
         self._mic_enabled = True
@@ -559,12 +610,32 @@ class GeminiLiveEngine:
         self.on_level: Callable[[float], None] | None = None
         self.on_metrics: Callable[[str], None] | None = None
         self.on_click_fx: Callable[[int, int, str, bool], None] | None = None
+        self.on_guide_fx: Callable[[int, int, str, str, int, int], None] | None = None
         self.on_clear_overlay: Callable[[], None] | None = None
         self.on_notify_cursor: Callable[[int, int, float], None] | None = None
         self.on_set_agent_active: Callable[[bool], None] | None = None
         self.on_is_inside_pill: Callable[[int, int], bool] | None = None
+        self.on_confirm_risk: Callable[[safety_gate.RiskDecision], bool] | None = None
         self.on_quit_self: Callable[[], None] | None = None
         self.on_log: Callable[[str], None] | None = None
+        self.reload_settings()
+
+    def reload_settings(self) -> None:
+        cfg = load_gemini_config(self._api_key or None, self.preferred_model or None)
+        if not self._api_key:
+            self._api_key = cfg["api_key"]
+        st = secret_store.load_settings()
+        self.operating_mode = "dry_run" if self.dry_run else str(st.get("operating_mode", "drive"))
+        self.safety_level = str(st.get("safety_level", "auto"))
+        self.privacy_redact_passwords = bool(st.get("privacy_redact_passwords", True))
+        self.private_app = str(st.get("private_app", "") or "")
+        self.excluded_apps = list(st.get("excluded_apps") or [])
+        self.hud_excluded_from_capture = bool(st.get("exclude_hud_from_capture", True))
+
+    def reload_api_key(self) -> None:
+        cfg = load_gemini_config()
+        self._api_key = cfg["api_key"]
+        self.preferred_model = cfg["model"]
 
     @property
     def is_configured(self) -> bool:
@@ -661,14 +732,21 @@ class GeminiLiveEngine:
         self._log(f"GEMINI LIVE candidates: {models[:5]}")
         client = genai.Client(api_key=self._api_key, http_options={"api_version": "v1beta"})
 
-        # Build config with native AUDIO + transcription + our full Windows toolset
-        config = types.LiveConnectConfig(
-            response_modalities=["AUDIO"],
-            system_instruction=types.Content(parts=[types.Part(text=GEMINI_LIVE_SYSTEM_PROMPT)]),
-            tools=_build_tool_declarations(),
-            input_audio_transcription=types.AudioTranscriptionConfig(),
-            output_audio_transcription=types.AudioTranscriptionConfig(),
-        )
+        def _build_live_config() -> Any:
+            kwargs: dict[str, Any] = {
+                "response_modalities": ["AUDIO"],
+                "system_instruction": types.Content(parts=[types.Part(text=GEMINI_LIVE_SYSTEM_PROMPT)]),
+                "tools": _build_tool_declarations(),
+                "input_audio_transcription": types.AudioTranscriptionConfig(),
+                "output_audio_transcription": types.AudioTranscriptionConfig(),
+            }
+            if hasattr(types, "ContextWindowCompressionConfig") and hasattr(types, "SlidingWindow"):
+                kwargs["context_window_compression"] = types.ContextWindowCompressionConfig(
+                    sliding_window=types.SlidingWindow()
+                )
+            if hasattr(types, "SessionResumptionConfig"):
+                kwargs["session_resumption"] = types.SessionResumptionConfig(handle=self._resume_handle)
+            return types.LiveConnectConfig(**kwargs)
 
         # First connect to the best available Live model, then stay pinned to it with clean auto-reconnect
         # (prevents silent downgrades to older models like gemini-3.8-live after a transient network drop!)
@@ -682,11 +760,11 @@ class GeminiLiveEngine:
                     return
                 try:
                     self._log(f"GEMINI LIVE connecting -> {mdl} ...")
-                    async with client.aio.live.connect(model=mdl, config=config) as session:
+                    async with client.aio.live.connect(model=mdl, config=_build_live_config()) as session:
                         pinned_model = mdl
                         connected_once = True
                         self.active_model = mdl
-                        self._log(f"GEMINI LIVE CONNECTED: {mdl} (DXGI {self.video_width}x{self.video_height} @ {self.video_fps} FPS + WASAPI 16kHz)")
+                        self._log(f"GEMINI LIVE CONNECTED: {mdl} (DXGI {self.video_width}x{self.video_height} @ {self.video_fps} FPS change-gated + WASAPI 16kHz)")
                         self._emit_state("listening" if self._mic_enabled else "idle", f"Canlı ({mdl.split('-')[1] if '-' in mdl else mdl}) · Konuş!")
                         if self.on_metrics:
                             self.on_metrics(f"LIVE · {mdl[:16]}")
@@ -697,9 +775,9 @@ class GeminiLiveEngine:
                         break
                 except Exception as exc:
                     last_err = exc
-                    self._log(f"GEMINI LIVE model '{mdl}' error: {type(exc).__name__}: {str(exc)[:180]}")
+                    self._log(f"GEMINI LIVE model '{mdl}' error: {type(exc).__name__}: {secret_store.scrub_secrets(str(exc), [self._api_key])[:180]}")
                     if "401" in str(exc) or "403" in str(exc) or "API_KEY_INVALID" in str(exc):
-                        raise RuntimeError(f"API key reddedildi: {exc}") from exc
+                        raise RuntimeError("API key reddedildi.") from exc
                     if pinned_model:
                         break
             if self._stop_ev.is_set():
@@ -742,29 +820,47 @@ class GeminiLiveEngine:
                 sniper_client_url_ref[0] = url
             return sniper_client_ref[0]
 
+        def _capture_redacted() -> tuple[Any, dict[str, int], dict[str, Any], float, bool]:
+            """Grab DXGI frame + pre-JPEG password blackout / Private Single-App masking."""
+            if not self.hud_excluded_from_capture and self.on_clear_overlay:
+                self.on_clear_overlay()
+                time.sleep(0.025)
+            pkt = stream.grab(timeout_ms=25)
+            pil_img, srect = pkt.crop_image(None)
+            screen_rect_ref[0] = srect
+            clean_img, rmeta = privacy_guard.redact_frame(
+                pil_img,
+                srect,
+                redact_passwords=self.privacy_redact_passwords,
+                excluded_apps=self.excluded_apps,
+                private_app=self.private_app,
+            )
+            return clean_img, srect, rmeta, pkt.capture_ms, pkt.has_change
+
         async def _video_sender() -> None:
             interval = max(0.25, 1.0 / max(0.2, self.video_fps))
+            heartbeat = 4.0
             last_sent = 0.0
+            first_frame = True
             while not self._stop_ev.is_set():
                 forced = self._force_frame_ev.is_set()
                 now = time.monotonic()
-                if forced or (now - last_sent) >= interval:
+                if forced or first_frame or (now - last_sent) >= interval:
                     self._force_frame_ev.clear()
                     try:
-                        if forced and self.on_clear_overlay:
-                            self.on_clear_overlay()
-                            await asyncio.sleep(0.025)
-                        pkt = await asyncio.to_thread(stream.grab, 20)
-                        pil_img, srect = pkt.crop_image(None)
-                        screen_rect_ref[0] = srect
-                        # Encode directly to JPEG bytes (no base64 double-work for SDK Blob!)
-                        out = pil_img.resize((self.video_width, self.video_height))
+                        clean_img, _srect, _rmeta, _cap_ms, has_change = await asyncio.to_thread(_capture_redacted)
+                        # Change-gated streaming: skip sending duplicate frames on an idle screen until 4s heartbeat
+                        if not first_frame and not forced and not has_change and (now - last_sent) < heartbeat:
+                            await asyncio.sleep(0.06)
+                            continue
+                        out = clean_img.resize((self.video_width, self.video_height))
                         buf = io.BytesIO()
                         out.save(buf, format="JPEG", quality=75)
                         await session.send_realtime_input(
                             video=types.Blob(data=buf.getvalue(), mime_type="image/jpeg")
                         )
                         last_sent = time.monotonic()
+                        first_frame = False
                     except Exception as exc:
                         self._log(f"LIVE VIDEO warn: {exc}")
                 await asyncio.sleep(0.04)
@@ -824,9 +920,23 @@ class GeminiLiveEngine:
                 except queue.Empty:
                     await asyncio.sleep(0.05)
 
+        def _make_gate() -> safety_gate.SafetyGate:
+            eff_mode = "dry_run" if self.dry_run else self.operating_mode
+            return safety_gate.SafetyGate(
+                operating_mode=eff_mode,
+                safety_level=self.safety_level,
+                confirm_callback=self.on_confirm_risk,
+            )
+
+        def _fg_window_title() -> str:
+            fg_hwnd = int(win32_core.user32.GetForegroundWindow() or 0)
+            fg_win = win32_core.get_window_info(fg_hwnd) if fg_hwnd else None
+            return (fg_win or {}).get("title", "") or (fg_win or {}).get("process", "")
+
         def _exec_tool_sync(name: str, args: dict[str, Any]) -> dict[str, Any]:
             t0 = time.perf_counter()
             srect = screen_rect_ref[0]
+            gate = _make_gate()
             if name == "list_windows":
                 wins = [
                     {"title": w["title"][:60], "process": w["process"], "foreground": w["foreground"], "minimized": w["minimized"]}
@@ -834,6 +944,22 @@ class GeminiLiveEngine:
                     if w.get("title") and "skydive turbo" not in w["title"].lower()
                 ]
                 return {"ok": True, "windows": wins}
+
+            if name == "guide_point":
+                gx = float(args.get("x", 500))
+                gy = float(args.get("y", 500))
+                shape = str(args.get("shape", "arrow")).lower()
+                label = str(args.get("label", "")).strip()
+                gw = int(args.get("w", 96))
+                gh = int(args.get("h", 42))
+                sx, sy = action_dsl.map_coords_to_screen(gx, gy, srect, "norm1000")
+                if self.on_guide_fx:
+                    self.on_guide_fx(sx, sy, shape, label, gw, gh)
+                elif self.on_click_fx:
+                    self.on_click_fx(sx, sy, label or "GUIDE", True)
+                tot_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                telemetry.record_event(route="guide", action=f"guide:{shape}", ok=True, mode=gate.operating_mode, model=self.active_model, dispatch_ms=tot_ms, total_ms=tot_ms, note=label)
+                return {"ok": True, "guided": True, "shape": shape, "x": sx, "y": sy, "label": label, "ms": tot_ms}
 
             if name == "wait_window":
                 target = str(args.get("target", "")).strip()
@@ -876,12 +1002,26 @@ class GeminiLiveEngine:
                 if not goal_txt:
                     return {"ok": False, "error": "missing_goal"}
                 if self.planner is None or not self.planner.is_configured:
-                    return {"ok": False, "error": "planner_not_configured (.cu_state/opencode.env)"}
+                    return {"ok": False, "error": "planner_not_configured (open Settings ⚙ to add a vision model)"}
+
+                # In GUIDE mode, run visual guidance instead of acting!
+                if gate.operating_mode == "guide":
+                    clean_img, cur_rect, rmeta, cap_ms, _ = _capture_redacted()
+                    img_b64, _ = dxgi_capture.encode_image_b64(clean_img, target_width=960, target_height=540, jpeg_quality=78)
+                    fg_title = _fg_window_title()
+                    g_res = self.planner.guide_visual(goal=goal_txt, image_b64=img_b64, active_window=fg_title)
+                    if g_res.get("found") and g_res.get("x") is not None and g_res.get("y") is not None:
+                        sx, sy = action_dsl.map_coords_to_screen(float(g_res["x"]), float(g_res["y"]), cur_rect, "norm1000")
+                        if self.on_guide_fx:
+                            self.on_guide_fx(sx, sy, str(g_res.get("shape", "arrow")), str(g_res.get("label", "")), int(g_res.get("w", 96)), int(g_res.get("h", 42)))
+                    tot_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                    telemetry.record_event(route="guide", action=goal_txt[:32], ok=True, mode="guide", model=str(g_res.get("model", "")), capture_ms=cap_ms, redact_ms=rmeta["redact_ms"], infer_ms=float(g_res.get("wall_ms", 0)), total_ms=tot_ms)
+                    return {"ok": True, "mode": "guide", **g_res, "ms": tot_ms}
 
                 self._task_cancel.clear()
                 state.clear_stopped()
                 if self.on_set_agent_active:
-                    self.on_set_agent_active(not self.dry_run)
+                    self.on_set_agent_active(gate.operating_mode == "drive")
 
                 history: list[str] = []
                 last_sig = ""
@@ -896,16 +1036,11 @@ class GeminiLiveEngine:
                             break
                         turns_run = turn + 1
                         self._emit_state("thinking", f"Adım {turns_run} · {goal_txt[:26]}")
-                        if self.on_clear_overlay:
-                            self.on_clear_overlay()
-                            time.sleep(0.025)
 
                         t_turn = time.perf_counter()
-                        pkt = stream.grab(timeout_ms=25)
-                        pil_img, cur_rect = pkt.crop_image(None)
-                        screen_rect_ref[0] = cur_rect
+                        clean_img, cur_rect, rmeta, cap_ms, _ = _capture_redacted()
                         img_b64, _ = dxgi_capture.encode_image_b64(
-                            pil_img, target_width=960, target_height=540, jpeg_quality=78
+                            clean_img, target_width=960, target_height=540, jpeg_quality=78
                         )
 
                         fg_hwnd = int(win32_core.user32.GetForegroundWindow() or 0)
@@ -928,7 +1063,6 @@ class GeminiLiveEngine:
                             active_window=fg_title,
                             open_windows=vis_wins,
                             history=history,
-                            model_override="claude-haiku-5-5",
                             dom_preview=dom_preview,
                         )
                         turn_ms = round((time.perf_counter() - t_turn) * 1000.0, 0)
@@ -976,6 +1110,12 @@ class GeminiLiveEngine:
                                 break
 
                             self._emit_state("acting", f"Adım {turns_run} · {op.op}")
+                            op_dec = gate.evaluate(op, active_window=fg_title)
+                            if not op_dec.allowed:
+                                step_summaries.append(f"{op.op} DENIED({op_dec.reason})")
+                                aborted_reason = op_dec.reason
+                                break
+                            op_dry = self.dry_run or op_dec.decision == "dry_run"
                             if op.op in ("L", "R", "D", "MID", "MOVE"):
                                 sx, sy = action_dsl.map_coords_to_screen(op.args["x"], op.args["y"], cur_rect, op.coord_mode)
                                 if op.op != "MOVE" and self.on_is_inside_pill and self.on_is_inside_pill(sx, sy):
@@ -984,7 +1124,7 @@ class GeminiLiveEngine:
                                 if self.on_notify_cursor:
                                     self.on_notify_cursor(sx, sy, 0.55)
                                 if op.op != "MOVE" and self.on_click_fx:
-                                    self.on_click_fx(sx, sy, f"T{turns_run} · {op.op}", self.dry_run)
+                                    self.on_click_fx(sx, sy, f"T{turns_run} · {op.op}", op_dry)
                             elif op.op in ("DRAG", "DRAW"):
                                 if self.on_notify_cursor:
                                     self.on_notify_cursor(cur_rect["width"] // 2, cur_rect["height"] // 2, 8.0)
@@ -1074,14 +1214,17 @@ class GeminiLiveEngine:
                         self._log(f"SNIPER UIA warn: {exc}")
 
                 # Tier 2: Local RX 6700 XT Holo-3.1-0.8B visual sniper (~450 ms @ 1024x576 or ~650 ms @ 1280x720)
-                if self.on_clear_overlay:
-                    self.on_clear_overlay()
-                    time.sleep(0.025)
-                pkt = stream.grab(timeout_ms=25)
-                pil_img, cur_rect = pkt.crop_image(None)
-                screen_rect_ref[0] = cur_rect
+                if gate.operating_mode == "guide":
+                    # In GUIDE mode, locate visually and draw Guide arrow/circle instead of clicking!
+                    pass
+                else:
+                    s_dec = gate.evaluate(action_dsl.ActionOp("SMART_CLICK", {"target": target}), active_window=_fg_window_title())
+                    if not s_dec.allowed:
+                        return {"ok": False, "error": s_dec.decision, "reason": s_dec.reason, "target": target}
+
+                clean_img, cur_rect, rmeta, cap_ms, _ = _capture_redacted()
                 sw, sh = (1280, 720) if high_res else (1024, 576)
-                img_b64, _ = dxgi_capture.encode_image_b64(pil_img, target_width=sw, target_height=sh, jpeg_quality=80)
+                img_b64, _ = dxgi_capture.encode_image_b64(clean_img, target_width=sw, target_height=sh, jpeg_quality=80)
 
                 nx_val: float | None = None
                 ny_val: float | None = None
@@ -1118,25 +1261,25 @@ class GeminiLiveEngine:
                         else:
                             self._log(f"SNIPER 0.8B unparseable: {inf.text[:100]}")
                     except Exception as exc:
-                        self._log(f"SNIPER 0.8B warn (falling back to Haiku): {exc}")
+                        self._log(f"SNIPER 0.8B warn (falling back to cloud): {exc}")
 
-                # Tier 3: Automatic Cloud Haiku fallback ONLY if local 0.8B isn't ready yet or errored
+                # Tier 3: Automatic BYOM Cloud fallback ONLY if local 0.8B isn't ready yet or errored
                 if nx_val is None and self.planner is not None and self.planner.is_configured:
                     try:
-                        loc = self.planner.locate_visual(target=target, image_b64=img_b64, model_override="claude-haiku-5-5")
+                        loc = self.planner.locate_visual(target=target, image_b64=img_b64)
                         sniper_ms = float(loc.get("wall_ms", 0.0))
                         if not loc.get("found"):
                             return {
                                 "ok": False,
                                 "found": False,
-                                "via": f"cloud_{loc.get('model', 'haiku')}",
+                                "via": f"cloud_{loc.get('model', 'vision')}",
                                 "target": target,
                                 "sniper_ms": sniper_ms,
                                 "ms": round((time.perf_counter() - t0) * 1000.0, 1),
                             }
                         nx_val = float(loc["x"])
                         ny_val = float(loc["y"])
-                        sniper_via = f"cloud_{loc.get('model', 'haiku')}"
+                        sniper_via = f"cloud_{loc.get('model', 'vision')}"
                     except Exception as exc:
                         return {"ok": False, "error": f"sniper_failed: {exc}", "target": target}
 
@@ -1144,16 +1287,27 @@ class GeminiLiveEngine:
                     return {"ok": False, "error": "sniper_unavailable", "target": target}
 
                 sx, sy = action_dsl.map_coords_to_screen(nx_val, ny_val, cur_rect, "norm1000")
+                if gate.operating_mode == "guide":
+                    if self.on_guide_fx:
+                        self.on_guide_fx(sx, sy, "arrow", target[:30], 96, 42)
+                    tot_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                    telemetry.record_event(route="guide_sniper", action=target[:32], ok=True, mode="guide", model=sniper_via, capture_ms=cap_ms, redact_ms=rmeta["redact_ms"], infer_ms=sniper_ms, total_ms=tot_ms)
+                    return {"ok": True, "guided": True, "via": sniper_via, "target": target, "x": sx, "y": sy, "sniper_ms": sniper_ms, "ms": tot_ms}
+
                 if self.on_is_inside_pill and self.on_is_inside_pill(sx, sy):
                     return {"ok": False, "error": "blocked_self_click_on_pill", "via": sniper_via, "x": sx, "y": sy}
                 if self.on_notify_cursor:
                     self.on_notify_cursor(sx, sy, 0.45)
-                tag = "0.8B" if "0.8b" in sniper_via else "HAIKU"
+                tag = "0.8B" if "0.8b" in sniper_via else "CLOUD"
                 if self.on_click_fx:
-                    self.on_click_fx(sx, sy, f"{tag} · {sniper_ms:.0f}ms", self.dry_run)
-                if not self.dry_run:
+                    self.on_click_fx(sx, sy, f"{tag} · {sniper_ms:.0f}ms", gate.operating_mode == "dry_run")
+                t_disp = time.perf_counter()
+                if gate.operating_mode == "drive":
                     fast_input.fast_click(sx, sy, button=btn, clicks=clicks)
                     uia_cache.invalidate()
+                disp_ms = round((time.perf_counter() - t_disp) * 1000.0, 1)
+                tot_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                telemetry.record_event(route=sniper_via, action=f"smart_click:{target[:20]}", ok=True, mode=gate.operating_mode, model=sniper_via, capture_ms=cap_ms, redact_ms=rmeta["redact_ms"], infer_ms=sniper_ms, dispatch_ms=disp_ms, total_ms=tot_ms)
                 return {
                     "ok": True,
                     "via": sniper_via,
@@ -1162,7 +1316,7 @@ class GeminiLiveEngine:
                     "y": sy,
                     "norm_xy": [round(nx_val, 1), round(ny_val, 1)],
                     "sniper_ms": sniper_ms,
-                    "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                    "ms": tot_ms,
                 }
 
             if name == "ask_expert":
@@ -1170,18 +1324,11 @@ class GeminiLiveEngine:
                 if not task_q:
                     return {"ok": False, "error": "missing_task"}
                 if self.planner is None or not self.planner.is_configured:
-                    return {"ok": False, "error": "expert_not_configured (.cu_state/opencode.env)"}
-                if self.on_clear_overlay:
-                    self.on_clear_overlay()
-                    time.sleep(0.025)
-                pkt = stream.grab(timeout_ms=25)
-                pil_img, cur_rect = pkt.crop_image(None)
-                screen_rect_ref[0] = cur_rect
-                img_b64, _ = dxgi_capture.encode_image_b64(pil_img, target_width=960, target_height=540, jpeg_quality=76)
+                    return {"ok": False, "error": "expert_not_configured (open Settings ⚙ to add a vision model)"}
+                clean_img, cur_rect, _rmeta, _cap_ms, _ = _capture_redacted()
+                img_b64, _ = dxgi_capture.encode_image_b64(clean_img, target_width=960, target_height=540, jpeg_quality=76)
 
-                fg_hwnd = int(win32_core.user32.GetForegroundWindow() or 0)
-                fg_win = win32_core.get_window_info(fg_hwnd) if fg_hwnd else None
-                fg_title = (fg_win or {}).get("title", "") or (fg_win or {}).get("process", "")
+                fg_title = _fg_window_title()
                 vis_wins = [
                     f"{w['title'][:40]} ({w['process']})"
                     for w in win32_core.list_windows(include_all=False)[:8]
@@ -1192,7 +1339,6 @@ class GeminiLiveEngine:
                     image_b64=img_b64,
                     active_window=fg_title,
                     open_windows=vis_wins,
-                    model_override="claude-haiku-5-5",
                 )
                 self._log(f"EXPERT [{advice.get('model')}] ({advice.get('wall_ms')}ms): {advice.get('diagnosis')} | steps={advice.get('steps')}")
                 return {
@@ -1231,6 +1377,10 @@ class GeminiLiveEngine:
                 mapping = {"action": "open_url", "url": str(args.get("url", ""))}
             elif name == "focus_window":
                 mapping = {"action": "focus_window", "target": str(args.get("target", ""))}
+            elif name == "minimize_window":
+                mapping = {"action": "minimize_window", "target": str(args.get("target", ""))}
+            elif name == "maximize_window":
+                mapping = {"action": "maximize_window", "target": str(args.get("target", ""))}
             elif name == "close_window":
                 mapping = {"action": "close_window", "target": str(args.get("target", "")), "force": bool(args.get("force", False))}
             elif name == "hold_key":
@@ -1247,6 +1397,16 @@ class GeminiLiveEngine:
                 return {"ok": False, "error": f"Invalid tool args: {args}"}
             op = ops[0]
 
+            # 4-Tier SafetyGate check (respects DRIVE / GUIDE / DRY-RUN & SAFE / AUTO / TURBO confirmation)
+            t_safe = time.perf_counter()
+            decision = gate.evaluate(op, active_window=_fg_window_title())
+            safe_ms = round((time.perf_counter() - t_safe) * 1000.0, 1)
+            if not decision.allowed:
+                hint = "Use guide_point(x, y, shape='arrow', label='...') to point without clicking." if decision.decision == "block_guide" else ""
+                telemetry.record_event(route="gemini_live", action=name, ok=False, mode=gate.operating_mode, model=self.active_model, safety_ms=safe_ms, total_ms=round((time.perf_counter() - t0) * 1000.0, 1), note=decision.reason)
+                return {"ok": False, "error": decision.decision, "reason": decision.reason, "hint": hint}
+            effective_dry = self.dry_run or decision.decision == "dry_run"
+
             # Self-click pill guard & Skydive visual overlay rings
             if op.op in ("L", "R", "D", "MID"):
                 sx, sy = action_dsl.map_coords_to_screen(op.args["x"], op.args["y"], srect, op.coord_mode)
@@ -1255,7 +1415,7 @@ class GeminiLiveEngine:
                 if self.on_notify_cursor:
                     self.on_notify_cursor(sx, sy, 0.45)
                 if self.on_click_fx:
-                    self.on_click_fx(sx, sy, f"LIVE · {op.op}", self.dry_run)
+                    self.on_click_fx(sx, sy, f"LIVE · {op.op}", effective_dry)
             elif op.op == "MOVE":
                 sx, sy = action_dsl.map_coords_to_screen(op.args["x"], op.args["y"], srect, op.coord_mode)
                 if self.on_notify_cursor:
@@ -1264,9 +1424,13 @@ class GeminiLiveEngine:
                 if self.on_notify_cursor:
                     self.on_notify_cursor(srect["width"] // 2, srect["height"] // 2, 8.0)
 
-            res = executor.execute_chunk(ops=[op], screen_rect=srect, dry_run=self.dry_run)
+            t_disp = time.perf_counter()
+            res = executor.execute_chunk(ops=[op], screen_rect=srect, dry_run=effective_dry)
+            disp_ms = round((time.perf_counter() - t_disp) * 1000.0, 1)
+            tot_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             step_out = res["steps"][0] if res.get("steps") else res
-            return {"ok": True, "ms": round((time.perf_counter() - t0) * 1000.0, 1), **step_out}
+            telemetry.record_event(route="gemini_live", action=name, ok=True, mode=gate.operating_mode, model=self.active_model, safety_ms=safe_ms, dispatch_ms=disp_ms, total_ms=tot_ms)
+            return {"ok": True, "ms": tot_ms, **step_out}
 
         tool_lock = asyncio.Lock()
         tool_tasks: set[asyncio.Task[Any]] = set()
@@ -1280,7 +1444,10 @@ class GeminiLiveEngine:
                     c_name = call.name
                     c_args = dict(call.args or {})
                     self._emit_state("acting", f"⚡ {c_name}")
-                    self._log(f"LIVE TOOL CALL: {c_name}({c_args})")
+                    safe_args = dict(c_args)
+                    if c_name == "type_text" and "text" in safe_args:
+                        safe_args["text"] = privacy_guard.redact_typed_for_log(str(safe_args["text"]), _fg_window_title())
+                    self._log(f"LIVE TOOL CALL: {c_name}({safe_args})")
                     t_tool = time.perf_counter()
                     try:
                         result = await asyncio.to_thread(_exec_tool_sync, c_name, c_args)
@@ -1312,6 +1479,11 @@ class GeminiLiveEngine:
                 async for resp in session.receive():
                     if self._stop_ev.is_set():
                         break
+
+                    # 0. Capture session resumption handle for seamless reconnects across long sessions
+                    sru = getattr(resp, "session_resumption_update", None)
+                    if sru is not None and getattr(sru, "new_handle", None):
+                        self._resume_handle = str(sru.new_handle)
 
                     # 1. Server content: barge-in interruption, transcripts, live voice audio
                     sc = getattr(resp, "server_content", None)

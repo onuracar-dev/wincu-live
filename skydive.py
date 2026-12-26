@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launcher for wincu-turbo Skydive-style Floating Kinetic Dots + Voice UI."""
+"""Launcher for wincu-live Floating Obsidian Glass Dock + Voice/Vision Engine."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from wincu import win32_core
 
 win32_core.enable_dpi_awareness()
 
+from wincu.turbo import doctor
 from wincu.turbo.skydive_ui import launch_skydive_ui
 
 
@@ -20,26 +21,37 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    ap = argparse.ArgumentParser(description="wincu-turbo Skydive Floating Dots + Voice Interface")
-    ap.add_argument("--model", choices=["G-LIVE", "HAIKU", "LUNA", "0.8B", "4B"], default="G-LIVE", help="Starting mode: G-LIVE (Gemini Live bidirectional audio+video), HAIKU, LUNA, 0.8B, 4B")
-    ap.add_argument("--stt", choices=["tiny", "base", "small", "medium"], default="base", help="Local faster-whisper STT model (used only outside G-LIVE)")
-    ap.add_argument("--port", type=int, default=8081, help="Local llama-server port")
+    ap = argparse.ArgumentParser(description="wincu-live: Low-Latency Windows 11 Live Voice + Vision Computer-Use Dock")
+    ap.add_argument("--model", choices=["G-LIVE", "BYOM", "HAIKU", "LUNA", "0.8B", "4B", "DEMO"], default="G-LIVE", help="Starting backend mode (default: G-LIVE, auto-falls back to BYOM/DEMO if no key)")
+    ap.add_argument("--mode", choices=["drive", "guide", "dry_run"], default=None, help="Operating mode: drive (real input), guide (visual arrows/circles only), dry_run (preview)")
+    ap.add_argument("--demo", action="store_true", help="Launch in Zero-Key Demo mode (0-API instant commands + Guide overlay showcase)")
+    ap.add_argument("--doctor", action="store_true", help="Run readiness diagnostics (DXGI, WASAPI mic, local 0.8B, API keys) and exit")
+    ap.add_argument("--ping", action="store_true", help="With --doctor, also send a short 16-token connectivity ping to the configured planner")
+    ap.add_argument("--stt", choices=["tiny", "base", "small", "medium"], default="base", help="Local faster-whisper STT model (used outside G-LIVE)")
+    ap.add_argument("--port", type=int, default=8081, help="Local llama-server Vulkan port")
     ap.add_argument("--running", action="store_true", help="Attach to already-running llama-server on --port")
     ap.add_argument("--dry-run", action="store_true", help="Start in safe preview mode (draws target rings without clicking)")
     ap.add_argument("--cdp-port", type=int, default=9222, help="Chrome DevTools Protocol port for zero-pixel DOM")
-    ap.add_argument("--planner-url", default=None, help="OpenCode Go / OpenAI-compatible planner base URL")
-    ap.add_argument("--planner-model", default=None, help="OpenCode model ID")
-    ap.add_argument("--planner-key", default=None, help="OpenCode API key")
-    ap.add_argument("--gemini-key", default=None, help="Gemini API key (default: GEMINI_API_KEY or .cu_state/gemini.env)")
+    ap.add_argument("--provider", default=None, help="BYOM vision provider (auto, gemini, opencode, openai, anthropic, openrouter, deepseek, ollama, lmstudio, custom)")
+    ap.add_argument("--planner-url", default=None, help="OpenAI-compatible planner base URL")
+    ap.add_argument("--planner-model", default=None, help="Planner model ID")
+    ap.add_argument("--planner-key", default=None, help="Planner API key (or save via Settings ⚙ in DPAPI vault)")
+    ap.add_argument("--gemini-key", default=None, help="Gemini API key (default: DPAPI vault, GEMINI_API_KEY, or .cu_state/gemini.env)")
     ap.add_argument("--gemini-model", default=None, help="Gemini Live model ID (default: auto-discover newest Live model)")
-    ap.add_argument("--record", default=None, help="Optional folder to record Colab QLoRA trajectories")
+    ap.add_argument("--record", default=None, help="Optional folder to record QLoRA trajectories")
     args = ap.parse_args(argv)
+
+    if args.doctor:
+        rep = doctor.run_doctor(ping=args.ping)
+        print(doctor.format_doctor_report(rep))
+        return 0 if rep["ok"] else 1
 
     return launch_skydive_ui(
         model=args.model,
         whisper_model=args.stt,
         port=args.port,
-        dry_run=args.dry_run,
+        dry_run=args.dry_run or (args.mode == "dry_run"),
+        planner_provider=args.provider,
         planner_url=args.planner_url,
         planner_model=args.planner_model,
         planner_key=args.planner_key,
@@ -48,6 +60,8 @@ def main(argv: list[str] | None = None) -> int:
         cdp_port=args.cdp_port,
         record_dir=args.record,
         use_running_server=args.running,
+        demo=args.demo,
+        operating_mode=args.mode,
     )
 
 

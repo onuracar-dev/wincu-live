@@ -153,6 +153,10 @@ def _parse_json_actions(text: str, default_coord_mode: str) -> list[ActionOp]:
             )
         elif name in ("focus_window", "switch_window", "focus") and (a.get("target") or a.get("window")):
             ops.append(ActionOp("FOCUS_WIN", {"target": str(a.get("target") or a.get("window"))}, raw=json.dumps(obj)))
+        elif name in ("minimize_window", "minimize") and (a.get("target") or a.get("window")):
+            ops.append(ActionOp("MIN_WIN", {"target": str(a.get("target") or a.get("window"))}, raw=json.dumps(obj)))
+        elif name in ("maximize_window", "maximize") and (a.get("target") or a.get("window")):
+            ops.append(ActionOp("MAX_WIN", {"target": str(a.get("target") or a.get("window"))}, raw=json.dumps(obj)))
         elif name in ("visual_click", "vclick", "find_click") and a.get("target"):
             ops.append(
                 ActionOp(
@@ -454,6 +458,8 @@ class ActionChunkExecutor:
                     "dosya gezgini": ["explorer.exe"],
                     "cmd": ["cmd.exe"],
                     "powershell": ["powershell.exe"],
+                    "taskmgr": ["taskmgr.exe"],
+                    "task manager": ["taskmgr.exe"],
                     "code": ["code.cmd", "code", str(Path.home() / r"AppData\Local\Programs\Microsoft VS Code\Code.exe")],
                     "vscode": ["code.cmd", "code", str(Path.home() / r"AppData\Local\Programs\Microsoft VS Code\Code.exe")],
                     "visual studio code": ["code.cmd", "code", str(Path.home() / r"AppData\Local\Programs\Microsoft VS Code\Code.exe")],
@@ -505,7 +511,7 @@ class ActionChunkExecutor:
                 import os
 
                 url = str(op.args.get("url", "")).strip()
-                if url and not url.startswith(("http://", "https://")):
+                if url and not url.startswith(("http://", "https://", "ms-settings:", "shell:", "mailto:")):
                     url = "https://" + url
                 os.startfile(url)
                 res = {"url": url, "via": "os_startfile"}
@@ -609,6 +615,17 @@ class ActionChunkExecutor:
                 if win:
                     focused = win32_core.focus_window(win["hwnd"], restore=True)
                     res = {"target": target, "focused": focused, "title": win["title"], "via": "win32_focus"}
+                else:
+                    res = {"target": target, "ok": False, "error": "window_not_found"}
+            elif op.op in ("MIN_WIN", "MAX_WIN"):
+                SW_MINIMIZE = 6
+                SW_MAXIMIZE = 3
+                target = str(op.args.get("target", "")).strip()
+                win = win32_core.find_window(target)
+                if win:
+                    cmd_flag = SW_MINIMIZE if op.op == "MIN_WIN" else SW_MAXIMIZE
+                    win32_core.user32.ShowWindow(int(win["hwnd"]), cmd_flag)
+                    res = {"target": target, "title": win["title"], "via": "win32_showwindow", "state": "minimized" if op.op == "MIN_WIN" else "maximized"}
                 else:
                     res = {"target": target, "ok": False, "error": "window_not_found"}
             elif op.op == "DRAG":

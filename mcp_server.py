@@ -331,17 +331,39 @@ def keyboard(
 
 
 @mcp.tool(
-    description="Wait (aborts immediately on UAC/failsafe), wait_window (poll until title/process appears), or emergency stop/resume.",
+    description="Wait (aborts immediately on UAC/failsafe), wait_window, emergency stop/resume, doctor diagnostics, or 0-API instant desktop command.",
     annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False),
 )
 def control(
-    action: Literal["wait", "wait_window", "stop", "resume"],
+    action: Literal["wait", "wait_window", "stop", "resume", "doctor", "instant"],
     seconds: float = 1.0,
     target: str | None = None,
     timeout: float = 30.0,
     reason: str | None = None,
 ) -> str:
     def _exec() -> dict[str, Any]:
+        if action == "doctor":
+            from wincu.turbo import doctor as turbo_doctor
+
+            return turbo_doctor.run_doctor(ping=False, probe_capture=False)
+        if action == "instant":
+            if not target:
+                return {"ok": False, "error": "MISSING_TARGET", "message": "Provide command text in 'target'."}
+            from wincu.turbo import action_dsl, instant_commands
+
+            eng = instant_commands.InstantCommandEngine()
+            hit = eng.match(target)
+            if hit is None:
+                return {"ok": False, "matched": False, "error": "NO_INSTANT_MATCH", "text": target}
+            vs = win32_core.get_virtual_screen()
+            mons = win32_core.get_monitors()
+            rect = mons[0]["rect"] if mons else vs
+            exe = action_dsl.ActionChunkExecutor()
+            try:
+                res = exe.execute_chunk(hit.ops, screen_rect=rect, dry_run=False)
+                return {"ok": True, "matched": True, "intent": hit.intent, "reply": hit.reply, "result": res}
+            finally:
+                exe.close()
         if action == "stop":
             p = state.set_stopped(reason or "Stopped via MCP")
             return {"ok": True, "stopped": True, "stop_file": str(p)}

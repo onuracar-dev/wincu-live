@@ -14,7 +14,7 @@ from wincu import win32_core
 
 win32_core.enable_dpi_awareness()
 
-from wincu.turbo import action_dsl, dxgi_capture, live_dom_uia, router, vlm_client
+from wincu.turbo import action_dsl, app_notes, doctor, dxgi_capture, instant_commands, live_dom_uia, router, telemetry, vlm_client
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_SERVER_EXE = ROOT / "runtime" / "llama-vulkan" / "llama-server.exe"
@@ -161,6 +161,57 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     )
 
 
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    rep = doctor.run_doctor(ping=args.ping, probe_capture=not args.no_capture)
+    if args.json:
+        print(json.dumps(rep, ensure_ascii=False, indent=2))
+    else:
+        print(doctor.format_doctor_report(rep))
+    return 0 if rep["ok"] else 1
+
+
+def _cmd_replay(args: argparse.Namespace) -> int:
+    print(telemetry.format_replay_table(limit=args.limit))
+    return 0
+
+
+def _cmd_notes(args: argparse.Namespace) -> int:
+    if args.action == "add":
+        if not args.app or not args.text:
+            print("Usage: turbo.cmd notes add <AppName> <Note text>")
+            return 2
+        res = app_notes.add_app_note(args.app, args.text)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    if args.action == "remove":
+        if not args.app:
+            print("Usage: turbo.cmd notes remove <AppName>")
+            return 2
+        res = app_notes.remove_app_note(args.app)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    print(json.dumps(app_notes.load_app_notes(), ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_instant(args: argparse.Namespace) -> int:
+    eng = instant_commands.InstantCommandEngine()
+    hit = eng.match(args.text)
+    if hit is None:
+        print(json.dumps({"ok": False, "matched": False, "text": args.text}, ensure_ascii=False))
+        return 1
+    vs = win32_core.get_virtual_screen()
+    mons = win32_core.get_monitors()
+    rect = mons[0]["rect"] if mons else vs
+    exe = action_dsl.ActionChunkExecutor()
+    try:
+        res = exe.execute_chunk(hit.ops, screen_rect=rect, dry_run=args.dry_run)
+        print(json.dumps({"ok": True, "matched": True, "intent": hit.intent, "reply": hit.reply, "result": res}, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        exe.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="turbo", description="wincu-turbo: Sub-200ms Hybrid Windows Computer-Use Engine")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -213,6 +264,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_b.add_argument("--running", action="store_true", help="Use already-running llama-server")
     p_b.add_argument("--repeat", type=int, default=2, help="Timed iterations per configuration")
     p_b.set_defaults(func=_cmd_bench)
+
+    p_doc = sub.add_parser("doctor", help="Check Windows DPI, DXGI, WASAPI mic, local 0.8B GPU sniper, Ollama & API keys")
+    p_doc.add_argument("--ping", action="store_true", help="Send a short 16-token test ping to configured vision planner")
+    p_doc.add_argument("--no-capture", action="store_true", help="Skip DXGI capture probe")
+    p_doc.add_argument("--json", action="store_true", help="Print raw JSON output")
+    p_doc.set_defaults(func=_cmd_doctor)
+
+    p_rep = sub.add_parser("replay", help="Print 6-clock latency telemetry table (p50/p95) from .cu_state/runs.jsonl")
+    p_rep.add_argument("--limit", type=int, default=25)
+    p_rep.set_defaults(func=_cmd_replay)
+
+    p_notes = sub.add_parser("notes", help="Manage per-app scoped context notes (list | add | remove)")
+    p_notes.add_argument("action", choices=["list", "add", "remove"], nargs="?", default="list")
+    p_notes.add_argument("app", nargs="?", default="")
+    p_notes.add_argument("text", nargs="?", default="")
+    p_notes.set_defaults(func=_cmd_notes)
+
+    p_inst = sub.add_parser("instant", help="Test or run a 0-API instant desktop command (TR/EN)")
+    p_inst.add_argument("text", type=str)
+    p_inst.add_argument("--dry-run", action="store_true")
+    p_inst.set_defaults(func=_cmd_instant)
 
     return p
 

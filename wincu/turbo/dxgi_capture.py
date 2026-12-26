@@ -152,6 +152,11 @@ class FramePacket:
     frame_seq: int = 0
     changed_pixels: int = 0
 
+    @property
+    def has_change(self) -> bool:
+        """True when DXGI dirty rects or vectorized diff detected any pixel change on this frame."""
+        return bool(self.dirty_rects or self.changed_pixels > 0)
+
     def merged_dirty_roi(self, pad: int = 48, min_size: int = 384) -> RectBox | None:
         """Merge dirty rects into one padded ROI box suitable for Dynamic ROI VLM encoding."""
         if not self.dirty_rects:

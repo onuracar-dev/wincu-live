@@ -24,7 +24,10 @@ class TestWinCUTurbo(unittest.TestCase):
         self.assertGreater(len(rects1), 0)
         self.assertGreater(px1, 5000)
 
-        pkt = dxgi_capture.FramePacket(rgb=b, origin_x=0, origin_y=0, width=1920, height=1080, dirty_rects=rects1)
+        pkt = dxgi_capture.FramePacket(rgb=b, origin_x=0, origin_y=0, width=1920, height=1080, dirty_rects=rects1, changed_pixels=px1)
+        pkt_clean = dxgi_capture.FramePacket(rgb=a, origin_x=0, origin_y=0, width=1920, height=1080)
+        self.assertTrue(pkt.has_change)
+        self.assertFalse(pkt_clean.has_change)
         roi = pkt.merged_dirty_roi(pad=32, min_size=384)
         self.assertIsNotNone(roi)
         assert roi is not None

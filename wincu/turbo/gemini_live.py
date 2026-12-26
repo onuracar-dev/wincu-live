@@ -486,6 +486,14 @@ class _AudioPlayer24k:
         self._lock = threading.Lock()
         self._stream: Any = None
         self.muted = False
+        self._last_played_ts: float = 0.0
+
+    def is_speaking_recently(self, tail_sec: float = 0.35) -> bool:
+        if self.muted:
+            return False
+        with self._lock:
+            has_audio = bool(self._buf) or not self._q.empty()
+        return has_audio or (time.monotonic() - self._last_played_ts) < tail_sec
 
     def start(self) -> None:
         if self._stream is not None:
@@ -504,7 +512,10 @@ class _AudioPlayer24k:
                     if len(self._buf) >= need_bytes:
                         chunk = bytes(self._buf[:need_bytes])
                         del self._buf[:need_bytes]
+                        self._last_played_ts = time.monotonic()
                     else:
+                        if self._buf:
+                            self._last_played_ts = time.monotonic()
                         chunk = bytes(self._buf) + b"\x00" * (need_bytes - len(self._buf))
                         self._buf.clear()
                 arr = np.frombuffer(chunk, dtype=np.int16).reshape((frames, 1))
@@ -524,6 +535,7 @@ class _AudioPlayer24k:
     def push(self, pcm24k_bytes: bytes) -> None:
         if self.muted or not pcm24k_bytes:
             return
+        self._last_played_ts = time.monotonic()
         if self._stream is None:
             self.start()
         try:
@@ -835,7 +847,7 @@ class GeminiLiveEngine:
                 excluded_apps=self.excluded_apps,
                 private_app=self.private_app,
             )
-            return clean_img, srect, rmeta, pkt.capture_ms, pkt.has_change
+            return clean_img, srect, rmeta, pkt.capture_ms, bool(getattr(pkt, "has_change", True))
 
         async def _video_sender() -> None:
             interval = max(0.25, 1.0 / max(0.2, self.video_fps))
@@ -881,7 +893,13 @@ class GeminiLiveEngine:
                     return
                 mono = indata[:, 0]
                 rms = float(np.sqrt(np.mean(mono * mono)))
-                if self.on_level:
+                # Acoustic echo guard for Bluetooth HFP/SCO headsets:
+                # attenuate soft playback bleed while AI speaks, while still allowing clear human barge-in!
+                if self._player.is_speaking_recently(tail_sec=0.4) and rms < 0.085:
+                    if self.on_level:
+                        self.on_level(0.0)
+                    mono = np.zeros_like(mono)
+                elif self.on_level:
                     lvl = min(1.0, float(np.log1p(rms * 48.0) / np.log1p(12.0)))
                     self.on_level(lvl)
                 if native_sr != 16000:
@@ -1136,7 +1154,7 @@ class GeminiLiveEngine:
                                     time.sleep(0.04)
                                 step_summaries.append(f"WAIT({ms_w}ms)")
                             else:
-                                ex = executor.execute_chunk(ops=[op], screen_rect=cur_rect, dry_run=self.dry_run)
+                                ex = executor.execute_chunk(ops=[op], screen_rect=cur_rect, dry_run=op_dry)
                                 st_r = ex["steps"][0] if ex.get("steps") else ex
                                 step_summaries.append(f"{op.op}->{st_r.get('via') or st_r.get('key') or st_r.get('app') or st_r.get('x', 'ok')}")
                                 if op.op in ("DRAG", "DRAW"):

@@ -763,7 +763,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
         self._position_top_center()
 
         self.safety.start()
-        if self.active_model_key not in ("G-LIVE", "DEMO"):
+        if not self._is_live_preset() and self.active_model_key != "DEMO":
             self.voice.preload_async()
         self._launch_model_async(self.active_model_key)
 
@@ -1496,7 +1496,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
         self.gemini_planner.reload_config()
         self.gemini_live.reload_api_key()
         self.gemini_live.reload_settings()
-        self.gemini_live._planner = self.planner if self.planner.is_configured else self.gemini_planner
+        self.gemini_live.planner = self.planner if self.planner.is_configured else self.gemini_planner
         self.gemini_live.dry_run = self.dry_run
         self.gemini_live.operating_mode = self.operating_mode
         self.gemini_live.safety_level = self.safety_level
@@ -1739,7 +1739,8 @@ class SkydivePillWindow(QtWidgets.QWidget):
             return
         self._cancel_agent()
         state.clear_stopped()
-        self._agent_cancel.clear()
+        run_cancel = threading.Event()
+        self._agent_cancel = run_cancel
 
         width, height = preset["width"], preset["height"]
         mode = self.route_mode
@@ -1815,7 +1816,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                     repeat_hits = 0
 
                     for turn in range(cfg.max_steps):
-                        if self._agent_cancel.is_set() or state.is_stopped():
+                        if run_cancel.is_set() or state.is_stopped():
                             break
                         self.bridge.state_changed.emit("thinking", f"“{goal}”")
                         if not self._exclude_hud_from_capture:
@@ -1890,7 +1891,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         turn_done = False
                         quit_requested = False
                         for idx, op in enumerate(chunk_ops):
-                            if self._agent_cancel.is_set() or state.is_stopped():
+                            if run_cancel.is_set() or state.is_stopped():
                                 break
                             if op.op == "DONE":
                                 turn_done = True
@@ -1926,7 +1927,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                                 ms = int(op.args.get("ms", 1200))
                                 _log_live(f"  -> WAIT {ms}ms")
                                 dl = time.perf_counter() + ms / 1000.0
-                                while time.perf_counter() < dl and not self._agent_cancel.is_set() and not state.is_stopped():
+                                while time.perf_counter() < dl and not run_cancel.is_set() and not state.is_stopped():
                                     time.sleep(0.05)
                             else:
                                 ex = rt.executor.execute_chunk(ops=[op], screen_rect=screen_rect, dry_run=op_dry)
@@ -1946,7 +1947,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         # Small settle before next visual turn
                         time.sleep(0.18)
 
-                    if not self._agent_cancel.is_set():
+                    if not run_cancel.is_set():
                         self.bridge.state_changed.emit("idle", f"Tamam · {model_label}")
                     return
 
@@ -1956,7 +1957,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                 last_sig = ""
                 repeat_hits = 0
                 for step_idx in range(cfg.max_steps):
-                    if self._agent_cancel.is_set() or state.is_stopped():
+                    if run_cancel.is_set() or state.is_stopped():
                         break
                     self.bridge.state_changed.emit("thinking", f"“{goal}”")
                     self.bridge.clear_overlay_fx.emit()
@@ -1990,7 +1991,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         "Look at the FULL screen screenshot and output ONLY ONE JSON action:"
                     )
 
-                    if self._agent_cancel.is_set():
+                    if run_cancel.is_set():
                         break
 
                     inf = reflex.complete(
@@ -2001,7 +2002,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         temperature=0.0,
                         enable_thinking=False,
                     )
-                    if self._agent_cancel.is_set():
+                    if run_cancel.is_set():
                         break
 
                     ops = action_dsl.parse_actions(inf.text, coord_mode="norm1000")
@@ -2063,7 +2064,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         break
                     time.sleep(0.25)
 
-                if not self._agent_cancel.is_set():
+                if not run_cancel.is_set():
                     self.bridge.state_changed.emit("idle", f"Tamam · {model_label}")
             except Exception as exc:
                 _log_live(f"AGENT ERROR: {type(exc).__name__}: {exc}")

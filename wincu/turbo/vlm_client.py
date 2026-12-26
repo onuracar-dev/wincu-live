@@ -147,6 +147,7 @@ class LlamaServerManager:
         gpu_layers: int = 99,
         parallel: int = 1,
         flash_attn: str = "on",
+        image_min_tokens: int | None = None,
         image_max_tokens: int | None = None,
     ) -> None:
         self.server_exe = Path(server_exe)
@@ -158,6 +159,7 @@ class LlamaServerManager:
         self.gpu_layers = gpu_layers
         self.parallel = parallel
         self.flash_attn = flash_attn
+        self.image_min_tokens = image_min_tokens
         self.image_max_tokens = image_max_tokens
         self.proc: subprocess.Popen[bytes] | None = None
         self.log_path: Path | None = None
@@ -193,6 +195,8 @@ class LlamaServerManager:
         ]
         if self.mmproj_path and self.mmproj_path.exists():
             cmd.extend(["--mmproj", str(self.mmproj_path)])
+        if self.image_min_tokens is not None:
+            cmd.extend(["--image-min-tokens", str(self.image_min_tokens)])
         if self.image_max_tokens is not None:
             cmd.extend(["--image-max-tokens", str(self.image_max_tokens)])
 

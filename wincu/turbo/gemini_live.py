@@ -1025,7 +1025,7 @@ class GeminiLiveEngine:
                 # In GUIDE mode, run visual guidance instead of acting!
                 if gate.operating_mode == "guide":
                     clean_img, cur_rect, rmeta, cap_ms, _ = _capture_redacted()
-                    img_b64, _ = dxgi_capture.encode_image_b64(clean_img, target_width=960, target_height=540, jpeg_quality=78)
+                    img_b64, _ = dxgi_capture.encode_image_b64(clean_img, target_width=1280, target_height=720, jpeg_quality=84)
                     fg_title = _fg_window_title()
                     g_res = self.planner.guide_visual(goal=goal_txt, image_b64=img_b64, active_window=fg_title)
                     if g_res.get("found") and g_res.get("x") is not None and g_res.get("y") is not None:
@@ -1058,7 +1058,7 @@ class GeminiLiveEngine:
                         t_turn = time.perf_counter()
                         clean_img, cur_rect, rmeta, cap_ms, _ = _capture_redacted()
                         img_b64, _ = dxgi_capture.encode_image_b64(
-                            clean_img, target_width=960, target_height=540, jpeg_quality=78
+                            clean_img, target_width=1280, target_height=720, jpeg_quality=84
                         )
 
                         fg_hwnd = int(win32_core.user32.GetForegroundWindow() or 0)
@@ -1241,8 +1241,9 @@ class GeminiLiveEngine:
                         return {"ok": False, "error": s_dec.decision, "reason": s_dec.reason, "target": target}
 
                 clean_img, cur_rect, rmeta, cap_ms, _ = _capture_redacted()
-                sw, sh = (1280, 720) if high_res else (1024, 576)
-                img_b64, _ = dxgi_capture.encode_image_b64(clean_img, target_width=sw, target_height=sh, jpeg_quality=80)
+                # Higher resolution (1280x720 default / 1600x900 high_res, q=88) for sharp grounding on small buttons
+                sw, sh = (1600, 900) if high_res else (1280, 720)
+                img_b64, _ = dxgi_capture.encode_image_b64(clean_img, target_width=sw, target_height=sh, jpeg_quality=88)
 
                 nx_val: float | None = None
                 ny_val: float | None = None

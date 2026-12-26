@@ -206,9 +206,12 @@ class TestWinCUTurbo(unittest.TestCase):
         self.assertEqual(mon._expected_cursor, (500, 500))
 
         self.assertIn("HYBRID", skydive_ui.MODEL_PRESETS)
+        self.assertIn("DS-4.1", skydive_ui.MODEL_PRESETS)
         self.assertIn("G-LIVE", skydive_ui.MODEL_PRESETS)
         self.assertIn("G-FAST", skydive_ui.MODEL_PRESETS)
         self.assertIn("0.8B", skydive_ui.MODEL_PRESETS)
+        self.assertEqual(skydive_ui.MODEL_PRESETS["DS-4.1"]["cloud_model"], "deepseek-v4.1-flash")
+        self.assertGreaterEqual(skydive_ui.MODEL_PRESETS["0.8B"]["width"], 1280)
         self.assertIn("4B", skydive_ui.MODEL_PRESETS)
         self.assertIn("BYOM", skydive_ui.MODEL_PRESETS)
         self.assertIn("DEMO", skydive_ui.MODEL_PRESETS)

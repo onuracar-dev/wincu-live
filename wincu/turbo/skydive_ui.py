@@ -66,32 +66,40 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "label": "G-FAST",
         "backend": "gemini_vision",
         "cloud_model": None,
-        "width": 960,
-        "height": 540,
+        "width": 1280,
+        "height": 720,
         "desc": "Gemini Flash Direkt Görsel Planlayıcı (Yazı / PTT / Guide)",
+    },
+    "DS-4.1": {
+        "label": "DS-4.1",
+        "backend": "byom",
+        "cloud_model": "deepseek-v4.1-flash",
+        "width": 1280,
+        "height": 720,
+        "desc": "OpenCode DeepSeek v4.1 Flash (1280x720, 1-px, reasoning=none)",
     },
     "BYOM": {
         "label": "BYOM",
         "backend": "byom",
         "cloud_model": None,
-        "width": 960,
-        "height": 540,
-        "desc": "Özel BYOM Sağlayıcı (OpenAI / Anthropic / OpenRouter / Ollama)",
+        "width": 1280,
+        "height": 720,
+        "desc": "Özel BYOM Sağlayıcı (OpenCode / OpenAI / Anthropic / OpenRouter / Ollama)",
     },
     "HAIKU": {
         "label": "HAIKU",
         "backend": "byom",
         "cloud_model": "claude-haiku-5-5",
-        "width": 960,
-        "height": 540,
+        "width": 1280,
+        "height": 720,
         "desc": "OpenCode Claude Haiku Vision",
     },
     "LUNA": {
         "label": "LUNA",
         "backend": "byom",
         "cloud_model": "gpt-6-luna",
-        "width": 800,
-        "height": 450,
+        "width": 960,
+        "height": 540,
         "desc": "OpenCode GPT Luna Vision",
     },
     "0.8B": {
@@ -100,9 +108,9 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "model": ROOT / "models" / "Holo-3.1-0.8B" / "Holo-3.1-0.8B.Q8_0.gguf",
         "fallback_model": ROOT / "models" / "Holo-3.1-0.8B" / "Holo-3.1-0.8B.Q4_K_M.gguf",
         "mmproj": ROOT / "models" / "Holo-3.1-0.8B" / "Holo-3.1-0.8B.mmproj-Q8_0.gguf",
-        "width": 1280,
-        "height": 720,
-        "desc": "%100 Lokal Vulkan Hızlı Mod (~440-680 ms, 0 API)",
+        "width": 1440,
+        "height": 810,
+        "desc": "%100 Lokal Vulkan Yüksek Çözünürlük (1440x810, 0 API)",
     },
     "4B": {
         "label": "4B",
@@ -110,9 +118,9 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "model": ROOT / "models" / "Holo-3.1-4B" / "Holo-3.1-4B.Q4_K_M.gguf",
         "fallback_model": ROOT / "models" / "Holo-3.1-4B" / "Holo-3.1-4B.Q4_K_M.gguf",
         "mmproj": ROOT / "models" / "Holo-3.1-4B" / "Holo-3.1-4B.mmproj-Q8_0.gguf",
-        "width": 960,
-        "height": 540,
-        "desc": "%100 Lokal Vulkan Offline Mod (0 API)",
+        "width": 1280,
+        "height": 720,
+        "desc": "%100 Lokal Vulkan Offline Mod (1280x720, 0 API)",
     },
     "DEMO": {
         "label": "DEMO",
@@ -123,7 +131,7 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
     },
 }
 
-MODEL_CYCLE = ["HYBRID", "G-LIVE", "G-FAST", "BYOM", "HAIKU", "LUNA", "0.8B", "4B", "DEMO"]
+MODEL_CYCLE = ["HYBRID", "DS-4.1", "G-LIVE", "G-FAST", "BYOM", "HAIKU", "LUNA", "0.8B", "4B", "DEMO"]
 MODE_CYCLE = [("drive", "DRIVE"), ("guide", "GUIDE"), ("dry_run", "DRY")]
 LANG_CYCLE = [("AUTO", None), ("TR", "tr"), ("EN", "en")]
 
@@ -1257,15 +1265,17 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         _log_live("SNIPER INFO: local 0.8B not found -> smart_click will use UIA + cloud fallback")
                         return
                     try:
-                        _log_live(f"SNIPER warming local 0.8B ({m_path.name}, ctx=2048) on :{self.port} ...")
+                        _log_live(f"SNIPER warming local 0.8B ({m_path.name}, ctx=4096, img_tokens=1024..2048) on :{self.port} ...")
                         mgr = vlm_client.LlamaServerManager(
                             server_exe=SERVER_EXE,
                             model_path=m_path,
                             mmproj_path=mm_path,
                             port=self.port,
-                            ctx_size=2048,
+                            ctx_size=4096,
                             gpu_layers=99,
                             flash_attn="on",
+                            image_min_tokens=1024,
+                            image_max_tokens=2048,
                         )
                         mgr.start(wait_timeout=90.0, log_path=ROOT / ".cu_state" / "skydive_sniper_0.8B.log")
                         if self._closing or self.active_model_key != key:
@@ -1274,7 +1284,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         self._server_mgr = mgr
                         self._running_local_key = "0.8B"
                         self.gemini_live.set_sniper_url(f"http://127.0.0.1:{self.port}/v1")
-                        _log_live(f"SNIPER READY: local Holo-3.1-0.8B Vulkan on http://127.0.0.1:{self.port}/v1 (~450ms)")
+                        _log_live(f"SNIPER READY: local Holo-3.1-0.8B Vulkan HI-RES (1280x720/1600x900) on http://127.0.0.1:{self.port}/v1")
                     except Exception as exc:
                         _log_live(f"SNIPER WARN (local 0.8B unavailable, using UIA+cloud fallback): {exc}")
 
@@ -1353,7 +1363,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                     self.bridge.state_changed.emit("stopped", f"{key} modeli bulunamadı")
                     return
                 try:
-                    _log_live(f"SERVER starting {key} ({m_path.name}, {preset['width']}x{preset['height']}) on :{self.port} ...")
+                    _log_live(f"SERVER starting {key} ({m_path.name}, {preset['width']}x{preset['height']}, img_tokens=1024..2048) on :{self.port} ...")
                     mgr = vlm_client.LlamaServerManager(
                         server_exe=SERVER_EXE,
                         model_path=m_path,
@@ -1362,6 +1372,8 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         ctx_size=4096,
                         gpu_layers=99,
                         flash_attn="on",
+                        image_min_tokens=1024,
+                        image_max_tokens=2048,
                     )
                     mgr.start(wait_timeout=120.0, log_path=ROOT / ".cu_state" / f"skydive_{key}.log")
                     self._server_mgr = mgr
@@ -1408,10 +1420,10 @@ class SkydivePillWindow(QtWidgets.QWidget):
             elif b == "gemini_vision" and self.gemini_planner.is_configured:
                 avail.append(k)
             elif b == "byom" and self.planner.is_configured:
-                if k in ("HAIKU", "LUNA") and self.planner.provider != "opencode":
+                if k in ("DS-4.1", "HAIKU", "LUNA") and self.planner.provider != "opencode":
                     continue
-                if k == "BYOM" and self.planner.provider == "gemini":
-                    continue  # G-FAST already provides clean Gemini Flash Vision
+                if k == "BYOM" and self.planner.provider in ("gemini", "opencode"):
+                    continue  # G-FAST / DS-4.1 already represent clean presets
                 avail.append(k)
             elif b == "gemini_live" and self.gemini_live.is_configured:
                 if k == "HYBRID" and not has_local_08:
@@ -1757,7 +1769,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                 mode=mode,
                 visual_width=width,
                 visual_height=height,
-                jpeg_quality=76 if is_cloud_vision else 82,
+                jpeg_quality=84 if is_cloud_vision else 88,
                 max_reflex_tokens=48,
                 enable_thinking=False,
                 max_steps=10,

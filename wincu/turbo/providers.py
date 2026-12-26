@@ -231,7 +231,8 @@ class UniversalVisionPlanner:
         }
         # Disable wasteful hidden reasoning tokens on fast vision planners when supported
         if self.provider == "opencode":
-            payload["reasoning_effort"] = "none" if "haiku" in mdl.lower() else "minimal"
+            ml = mdl.lower()
+            payload["reasoning_effort"] = "none" if ("haiku" in ml or "deepseek" in ml) else "minimal"
         elif self.provider == "gemini" and "flash" in mdl.lower():
             payload["reasoning_effort"] = "minimal"
 
@@ -264,8 +265,10 @@ class UniversalVisionPlanner:
     def _model_candidates(self, model_override: str | None) -> list[str]:
         primary = model_override or self.model
         if self.provider == "opencode":
-            fb = "claude-haiku-5-5" if primary == "gpt-6-luna" else "gpt-6-luna"
-            return [primary, fb]
+            if primary in ("claude-haiku-5-5", "gpt-6-luna"):
+                fb = "claude-haiku-5-5" if primary == "gpt-6-luna" else "gpt-6-luna"
+                return [primary, fb]
+            return [primary]
         if self.provider == "gemini":
             cands = [primary, "gemini-3.1-flash-lite-preview", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
             out: list[str] = []

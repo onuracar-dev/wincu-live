@@ -232,7 +232,7 @@ def save_settings(updates: dict[str, Any], path: Path = SETTINGS_PATH) -> dict[s
 
 
 _KEY_PATTERNS = re.compile(
-    r"(AIza[0-9A-Za-z_\-]{20,}|AQ\.[0-9A-Za-z._\-]{16,}|sk-[A-Za-z0-9_\-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._\-]{16,})",
+    r"(AIza[0-9A-Za-z_\-]{20,}|AQ\.[0-9A-Za-z._\-]{16,}|oc_[0-9A-Za-z_\-]{16,}|sk-[A-Za-z0-9_\-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._\-]{16,})",
     re.IGNORECASE,
 )
 

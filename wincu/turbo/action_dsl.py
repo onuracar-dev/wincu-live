@@ -157,18 +157,21 @@ def _parse_json_actions(text: str, default_coord_mode: str) -> list[ActionOp]:
             ops.append(ActionOp("MIN_WIN", {"target": str(a.get("target") or a.get("window"))}, raw=json.dumps(obj)))
         elif name in ("maximize_window", "maximize") and (a.get("target") or a.get("window")):
             ops.append(ActionOp("MAX_WIN", {"target": str(a.get("target") or a.get("window"))}, raw=json.dumps(obj)))
-        elif name in ("visual_click", "vclick", "find_click") and a.get("target"):
+        elif name in ("visual_click", "vclick", "find_click", "smart_click") and a.get("target"):
             ops.append(
                 ActionOp(
-                    "VCLICK",
+                    "SMART_CLICK" if name == "smart_click" else "VCLICK",
                     {
                         "target": str(a["target"]),
                         "button": str(a.get("button", "left")),
                         "clicks": int(a.get("clicks", 1)),
+                        "high_res": bool(a.get("high_res", False)),
                     },
                     raw=json.dumps(obj),
                 )
             )
+        elif name in ("say", "reply", "message", "notify") and (a.get("text") or a.get("message")):
+            ops.append(ActionOp("SAY", {"text": str(a.get("text") or a.get("message"))}, raw=json.dumps(obj)))
         elif name in ("drag", "swipe") and (a.get("x1") is not None and a.get("y1") is not None and a.get("x2") is not None and a.get("y2") is not None):
             ops.append(
                 ActionOp(
@@ -206,6 +209,9 @@ def _parse_json_actions(text: str, default_coord_mode: str) -> list[ActionOp]:
         elif name in ("wait", "wait_dirty", "wait_ready"):
             ops.append(ActionOp("W", {"ms": int(a.get("ms", 400))}, raw=json.dumps(obj)))
         elif name in ("done", "finish", "complete"):
+            say_txt = str(a.get("say") or a.get("text") or a.get("message") or "").strip()
+            if say_txt:
+                ops.append(ActionOp("SAY", {"text": say_txt}, raw=json.dumps(obj)))
             ops.append(ActionOp("DONE", {}, raw=json.dumps(obj)))
         elif x is not None and y is not None and not name:
             ops.append(ActionOp("L", {"x": float(x), "y": float(y)}, raw=json.dumps(obj), coord_mode=cm))

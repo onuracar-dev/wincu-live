@@ -1121,6 +1121,11 @@ class GeminiLiveEngine:
                             if op.op == "DONE":
                                 completed = True
                                 break
+                            if op.op == "SAY":
+                                say_txt = str(op.args.get("text", "")).strip()
+                                if say_txt:
+                                    step_summaries.append(f"SAY:{say_txt[:60]}")
+                                continue
                             if op.op == "QUIT_SELF":
                                 completed = True
                                 if self.on_quit_self:

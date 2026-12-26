@@ -18,6 +18,7 @@ from . import (
     action_dsl,
     app_notes,
     dxgi_capture,
+    fast_input,
     gemini_live,
     global_hook,
     instant_commands,
@@ -73,10 +74,20 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
     "DS-4.1": {
         "label": "DS-4.1",
         "backend": "byom",
+        "warm_sniper": False,
         "cloud_model": "deepseek-v4.1-flash",
         "width": 1280,
         "height": 720,
-        "desc": "OpenCode DeepSeek v4.1 Flash (1280x720, 1-px, reasoning=none)",
+        "desc": "Gemini Yok · %100 DeepSeek v4.1 Flash (1280x720, 1-px, 0 VRAM)",
+    },
+    "DS+0.8B": {
+        "label": "DS+0.8B",
+        "backend": "byom",
+        "warm_sniper": True,
+        "cloud_model": "deepseek-v4.1-flash",
+        "width": 1280,
+        "height": 720,
+        "desc": "Gemini Yok · DeepSeek v4.1 Flash + Lokal RX 6700 XT 0.8B Hi-Res Sniper",
     },
     "BYOM": {
         "label": "BYOM",
@@ -131,9 +142,9 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
     },
 }
 
-MODEL_CYCLE = ["HYBRID", "DS-4.1", "G-LIVE", "G-FAST", "BYOM", "HAIKU", "LUNA", "0.8B", "4B", "DEMO"]
+MODEL_CYCLE = ["DS-4.1", "DS+0.8B", "0.8B", "4B", "HYBRID", "G-LIVE", "G-FAST", "BYOM", "HAIKU", "LUNA", "DEMO"]
 MODE_CYCLE = [("drive", "DRIVE"), ("guide", "GUIDE"), ("dry_run", "DRY")]
-LANG_CYCLE = [("AUTO", None), ("TR", "tr"), ("EN", "en")]
+LANG_CYCLE = [("TR", "tr"), ("AUTO", None), ("EN", "en")]
 
 _GROUNDER_SYSTEM_PROMPT = (
     'You are a precision UI visual grounder. Look carefully at the 1280x720 screenshot. '
@@ -579,6 +590,7 @@ class _UIBridge(QtCore.QObject):
     show_click_fx = QtCore.Signal(int, int, str, bool)
     show_box_fx = QtCore.Signal(int, int, int, int, str, bool)
     show_guide_fx = QtCore.Signal(int, int, str, str, int, int)
+    show_reply = QtCore.Signal(str)
     confirm_risk_req = QtCore.Signal(str)
     clear_overlay_fx = QtCore.Signal()
     quit_self_req = QtCore.Signal()
@@ -701,7 +713,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                 initial_model = "G-LIVE" if self.gemini_live.is_configured else "DEMO"
 
         self.active_model_key = initial_model
-        self._lang_idx = 0  # AUTO | TR | EN
+        self._lang_idx = 0  # TR | AUTO | EN
         self.route_mode = "visual"
         self.cdp_port = cdp_port
         self.record_dir = record_dir
@@ -709,7 +721,12 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
         self._expanded = False
         self._text_open = False
+        self._reply_open = False
         self._confirm_open = False
+        self._reply_timer = QtCore.QTimer(self)
+        self._reply_timer.setSingleShot(True)
+        self._reply_timer.setInterval(11000)
+        self._reply_timer.timeout.connect(self._hide_reply)
         self._confirm_ev = threading.Event()
         self._confirm_result = False
         self._confirm_countdown = 15
@@ -737,7 +754,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
         self.overlay.exclude_from_capture = self._exclude_hud_from_capture
         self.overlay.show_virtual_cursor = bool(self._settings.get("show_virtual_cursor", True))
         self.bridge = _UIBridge()
-        self.voice = voice_engine.LocalVoiceEngine(whisper_model=whisper_model, language=None)
+        self.voice = voice_engine.LocalVoiceEngine(whisper_model=whisper_model, language="tr")
         self.voice.on_log = _log_live
         self.safety = global_hook.SkydiveSafetyMonitor(
             on_toggle_voice=self.bridge.toggle_voice_req.emit,
@@ -909,9 +926,10 @@ class SkydivePillWindow(QtWidgets.QWidget):
         self.btn_spk.clicked.connect(self._toggle_speaker)
         cl.addWidget(self.btn_spk)
 
-        self.btn_lang = QtWidgets.QPushButton("AUTO")
+        self.btn_lang = QtWidgets.QPushButton("TR")
         self.btn_lang.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
-        self.btn_lang.setToolTip("Whisper ses dili (HAIKU/LUNA/Lokal): AUTO → TR → EN")
+        self.btn_lang.setProperty("active", True)
+        self.btn_lang.setToolTip("Lokal Whisper ses dili (DS-4.1 / DS+0.8B / Lokal): TR → AUTO → EN")
         self.btn_lang.clicked.connect(self._toggle_lang)
         cl.addWidget(self.btn_lang)
 
@@ -989,10 +1007,34 @@ class SkydivePillWindow(QtWidgets.QWidget):
         # Row 3: Sleek inline command bar (Ctrl+Shift+Space or ✎)
         self.txt_input = QtWidgets.QLineEdit(self)
         self.txt_input.setMinimumWidth(340)
-        self.txt_input.setPlaceholderText("Komut yaz (0-API hızlı komut veya 2–10 adım)… · Enter / Esc")
+        self.txt_input.setPlaceholderText("Komut veya soru yaz (0-API hızlı / 2–10 adım / sohbet)… · Enter / Esc")
         self.txt_input.returnPressed.connect(self._submit_text_command)
         self.txt_input.hide()
         outer.addWidget(self.txt_input)
+
+        # Row 4: Skydive-style On-Screen Text Reply Bubble (silent AI replies & explanations!)
+        self.reply_bar = QtWidgets.QWidget(self)
+        self.reply_bar.setStyleSheet(
+            "background: rgba(255, 255, 255, 9); border: 1px solid rgba(56, 189, 248, 55); border-radius: 11px;"
+        )
+        rbl = QtWidgets.QHBoxLayout(self.reply_bar)
+        rbl.setContentsMargins(10, 6, 8, 6)
+        rbl.setSpacing(8)
+        self.lbl_reply = QtWidgets.QLabel("")
+        self.lbl_reply.setWordWrap(True)
+        self.lbl_reply.setMaximumWidth(400)
+        self.lbl_reply.setStyleSheet(
+            "background: transparent; border: none; color: #F1F5F9; font-size: 12px; font-weight: 500;"
+        )
+        rbl.addWidget(self.lbl_reply, 1)
+        self.btn_reply_close = QtWidgets.QPushButton("×")
+        self.btn_reply_close.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_reply_close.setProperty("kind", "icon")
+        self.btn_reply_close.setToolTip("Yanıtı kapat")
+        self.btn_reply_close.clicked.connect(self._hide_reply)
+        rbl.addWidget(self.btn_reply_close, 0, QtCore.Qt.AlignmentFlag.AlignTop)
+        self.reply_bar.hide()
+        outer.addWidget(self.reply_bar)
 
         self._apply_operating_mode_badge()
         self._sync_mode_buttons()
@@ -1033,6 +1075,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
         self.bridge.show_click_fx.connect(self.overlay.add_click)
         self.bridge.show_box_fx.connect(self.overlay.add_box)
         self.bridge.show_guide_fx.connect(self.overlay.add_guide)
+        self.bridge.show_reply.connect(self._show_reply)
         self.bridge.confirm_risk_req.connect(self._show_confirm_bar)
         self.bridge.clear_overlay_fx.connect(self.overlay.clear_now)
         self.bridge.quit_self_req.connect(self._quit_app)
@@ -1081,12 +1124,28 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
     def _refresh_layout_mode(self) -> None:
         show_controls = self._expanded or self._text_open or self._confirm_open
-        show_status = show_controls or self._ui_state in ("booting", "listening", "transcribing", "thinking", "acting", "stopped")
+        show_status = show_controls or self._reply_open or self._ui_state in ("booting", "listening", "transcribing", "thinking", "acting", "stopped")
         self.controls_box.setVisible(show_controls)
         self.lbl_status.setVisible(show_status)
         self.confirm_bar.setVisible(self._confirm_open)
         self.txt_input.setVisible(self._text_open)
+        self.reply_bar.setVisible(self._reply_open)
         self._recenter_keeping_anchor()
+
+    def _show_reply(self, text: str) -> None:
+        txt = (text or "").strip()
+        if not txt:
+            return
+        self.lbl_reply.setText(txt[:360] + ("…" if len(txt) > 360 else ""))
+        self._reply_open = True
+        self._reply_timer.start()
+        self._refresh_layout_mode()
+
+    def _hide_reply(self) -> None:
+        self._reply_timer.stop()
+        if self._reply_open:
+            self._reply_open = False
+            self._refresh_layout_mode()
 
     def _do_collapse(self) -> None:
         if not self._text_open and not self._confirm_open and not self.underMouse():
@@ -1095,12 +1154,16 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
     def enterEvent(self, event: QtCore.QEvent) -> None:
         self._collapse_timer.stop()
+        if self._reply_open:
+            self._reply_timer.stop()
         if not self._expanded:
             self._expanded = True
             self._refresh_layout_mode()
         super().enterEvent(event)
 
     def leaveEvent(self, event: QtCore.QEvent) -> None:
+        if self._reply_open:
+            self._reply_timer.start()
         if not self._text_open:
             self._collapse_timer.start()
         super().leaveEvent(event)
@@ -1131,7 +1194,8 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
         # Inner obsidian glass capsule inside soft ambient elevation shadow margins
         pill = QtCore.QRectF(self.rect().adjusted(12, 7, -12, -13))
-        radius = min(pill.height() / 2.0, 21.0) if not self._text_open else 18.0
+        is_tall = self._text_open or self._confirm_open or self._reply_open
+        radius = min(pill.height() / 2.0, 21.0) if not is_tall else 18.0
 
         # 1. Multi-layer soft ambient drop shadow (macOS Dynamic Island / Skydive depth)
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
@@ -1308,26 +1372,71 @@ class SkydivePillWindow(QtWidgets.QWidget):
         # Preload Whisper lazily if user switched away from HYBRID / G-LIVE / DEMO
         self.voice.preload_async()
 
-        # Universal BYOM or Gemini Flash Direct-Vision models
+        # Universal BYOM or Gemini Flash Direct-Vision models (including Zero-Gemini DS-4.1 & DS+0.8B!)
         if preset["backend"] in ("byom", "gemini_vision"):
+            want_sniper = bool(preset.get("warm_sniper", False))
+
             def _cloud_ready() -> None:
-                with self._server_lock:
-                    if self._server_mgr is not None:
-                        self._server_mgr.stop()
-                        self._server_mgr = None
-                        self._running_local_key = None
+                if not want_sniper:
+                    with self._server_lock:
+                        if self._server_mgr is not None:
+                            self._server_mgr.stop()
+                            self._server_mgr = None
+                            self._running_local_key = None
                 pl = self.gemini_planner if preset["backend"] == "gemini_vision" else self.planner
                 pl.reload_config()
                 if pl.is_configured:
                     self._server_ready = True
                     mdl_name = preset.get("cloud_model") or pl.model
-                    _log_live(f"MODE READY: {key} ({pl.provider}:{mdl_name} Direct Vision {preset['width']}x{preset['height']})")
-                    self.bridge.state_changed.emit("idle", f"{key} ({pl.provider}) · Ctrl+Space")
+                    _log_live(f"MODE READY: {key} ({pl.provider}:{mdl_name} Direct Vision {preset['width']}x{preset['height']}, sniper={want_sniper})")
+                    self.bridge.state_changed.emit("idle", f"{key} hazır · ✎ yaz / Ctrl+Space")
                 else:
                     self._server_ready = False
                     self.bridge.state_changed.emit("stopped", "Key eksik · ⚙ Ayarlar'dan ekle")
 
+            def _warm_byom_sniper() -> None:
+                with self._server_lock:
+                    if self.active_model_key != key:
+                        return
+                    if self._server_mgr is not None and self._running_local_key == "0.8B":
+                        _log_live(f"SNIPER REUSED ({key}): local Holo-3.1-0.8B Vulkan on :{self.port}")
+                        return
+                    if self._server_mgr is not None:
+                        self._server_mgr.stop()
+                        self._server_mgr = None
+                        self._running_local_key = None
+                    sp = MODEL_PRESETS["0.8B"]
+                    m_path = sp["model"] if sp["model"].exists() else sp["fallback_model"]
+                    mm_path = sp["mmproj"]
+                    if not SERVER_EXE.exists() or not m_path.exists():
+                        _log_live(f"SNIPER INFO ({key}): local 0.8B not found -> using {key} cloud vision")
+                        return
+                    try:
+                        _log_live(f"SNIPER warming local 0.8B ({m_path.name}, ctx=4096, img_tokens=1024..2048) for {key} on :{self.port} ...")
+                        mgr = vlm_client.LlamaServerManager(
+                            server_exe=SERVER_EXE,
+                            model_path=m_path,
+                            mmproj_path=mm_path,
+                            port=self.port,
+                            ctx_size=4096,
+                            gpu_layers=99,
+                            flash_attn="on",
+                            image_min_tokens=1024,
+                            image_max_tokens=2048,
+                        )
+                        mgr.start(wait_timeout=90.0, log_path=ROOT / ".cu_state" / "skydive_sniper_0.8B.log")
+                        if self._closing or self.active_model_key != key:
+                            mgr.stop()
+                            return
+                        self._server_mgr = mgr
+                        self._running_local_key = "0.8B"
+                        _log_live(f"SNIPER READY ({key}): local Holo-3.1-0.8B HI-RES on http://127.0.0.1:{self.port}/v1")
+                    except Exception as exc:
+                        _log_live(f"SNIPER WARN ({key}): {exc}")
+
             threading.Thread(target=_cloud_ready, daemon=True).start()
+            if want_sniper:
+                threading.Thread(target=_warm_byom_sniper, daemon=True).start()
             return
 
         self.bridge.state_changed.emit("booting", f"{key} başlatılıyor…")
@@ -1420,7 +1529,9 @@ class SkydivePillWindow(QtWidgets.QWidget):
             elif b == "gemini_vision" and self.gemini_planner.is_configured:
                 avail.append(k)
             elif b == "byom" and self.planner.is_configured:
-                if k in ("DS-4.1", "HAIKU", "LUNA") and self.planner.provider != "opencode":
+                if k in ("DS-4.1", "DS+0.8B", "HAIKU", "LUNA") and self.planner.provider != "opencode":
+                    continue
+                if k == "DS+0.8B" and not has_local_08:
                     continue
                 if k == "BYOM" and self.planner.provider in ("gemini", "opencode"):
                     continue  # G-FAST / DS-4.1 already represent clean presets
@@ -1616,6 +1727,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
                     telemetry.record_event(route="instant_0api", action=hit.intent, ok=True, mode=self.operating_mode, dispatch_ms=d_ms, total_ms=tot_ms)
                     self.bridge.metrics_updated.emit(f"{tot_ms:.0f}ms · 0-API")
                     self.bridge.state_changed.emit("acting", hit.reply)
+                    self.bridge.show_reply.emit(f"{hit.reply} ({tot_ms:.0f} ms · 0-API)")
                     QtCore.QTimer.singleShot(900, lambda: self.bridge.state_changed.emit("idle", f"{self.active_model_key} hazır"))
             except Exception as exc:
                 _log_live(f"INSTANT ERROR: {exc}")
@@ -1654,6 +1766,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
     def _submit_text_command(self) -> None:
         cmd = self.txt_input.text().strip()
         self._close_text_drawer(restore_focus=True)
+        self._hide_reply()
         if not cmd:
             return
         # Expand saved routine macro if user invoked one by name
@@ -1817,9 +1930,13 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         if gres.get("found") and gres.get("x") is not None and gres.get("y") is not None:
                             sx, sy = action_dsl.map_coords_to_screen(float(gres["x"]), float(gres["y"]), screen_rect, "norm1000")
                             self.bridge.show_guide_fx.emit(sx, sy, str(gres.get("shape", "arrow")), str(gres.get("label", goal[:26])), int(gres.get("w", 96)), int(gres.get("h", 42)))
-                            self.bridge.state_changed.emit("idle", str(gres.get("explanation") or gres.get("label") or "Gösterdim")[:44])
+                            expl = str(gres.get("explanation") or gres.get("label") or "Gösterdim")
+                            self.bridge.state_changed.emit("idle", expl[:44])
+                            self.bridge.show_reply.emit(expl)
                         else:
-                            self.bridge.state_changed.emit("idle", str(gres.get("explanation") or "Ekranda bulunamadı")[:44])
+                            expl = str(gres.get("explanation") or "Ekranda bulunamadı")
+                            self.bridge.state_changed.emit("idle", expl[:44])
+                            self.bridge.show_reply.emit(expl)
                         telemetry.record_event(route="guide_byom", action=goal[:32], ok=bool(gres.get("found")), mode="guide", model=str(gres.get("model", "")), capture_ms=pkt.capture_ms, redact_ms=rmeta["redact_ms"], infer_ms=float(gres.get("wall_ms", 0)), total_ms=tot_ms)
                         return
 
@@ -1908,6 +2025,12 @@ class SkydivePillWindow(QtWidgets.QWidget):
                             if op.op == "DONE":
                                 turn_done = True
                                 break
+                            if op.op == "SAY":
+                                say_txt = str(op.args.get("text", "")).strip()
+                                if say_txt:
+                                    _log_live(f"  -> AI REPLY: {say_txt}")
+                                    self.bridge.show_reply.emit(say_txt)
+                                continue
                             if op.op == "QUIT_SELF":
                                 quit_requested = True
                                 turn_done = True
@@ -1917,9 +2040,56 @@ class SkydivePillWindow(QtWidgets.QWidget):
                             if not dec.allowed:
                                 _log_live(f"  [SAFETY GATE] blocked {op.op}: {dec.decision} ({dec.reason})")
                                 self.bridge.state_changed.emit("idle", f"Engellendi: {dec.summary[:34]}")
+                                self.bridge.show_reply.emit(f"Güvenlik kapısı engelledi: {dec.summary}")
                                 turn_done = True
                                 break
                             op_dry = dry or (dec.decision == "dry_run")
+
+                            if op.op == "SMART_CLICK":
+                                tgt = str(op.args.get("target", "")).strip()
+                                btn_sc = str(op.args.get("button", "left")).lower()
+                                clks_sc = max(1, int(op.args.get("clicks", 1)))
+                                hi_sc = bool(op.args.get("high_res", False))
+                                self.bridge.state_changed.emit("acting", f"Sniper · {tgt[:22]}")
+                                sx_sc: int | None = None
+                                sy_sc: int | None = None
+                                tag_sc = "CLOUD"
+                                # 1) Try warmed local RX 6700 XT 0.8B Hi-Res sniper if active (DS+0.8B mode)
+                                if self._server_mgr is not None and self._running_local_key == "0.8B":
+                                    try:
+                                        s_cli = vlm_client.VLMClient(base_url=f"http://127.0.0.1:{self.port}/v1", model="holo-3.1-0.8b", timeout=12.0)
+                                        sw_s, sh_s = (1600, 900) if hi_sc else (1280, 720)
+                                        sc_b64, _ = dxgi_capture.encode_image_b64(clean_img, target_width=sw_s, target_height=sh_s, jpeg_quality=88)
+                                        inf_s = s_cli.complete(
+                                            system_prompt=_GROUNDER_SYSTEM_PROMPT,
+                                            user_text=f"Find and click: {tgt}",
+                                            image_b64=sc_b64,
+                                            max_tokens=32,
+                                            temperature=0.0,
+                                            enable_thinking=False,
+                                        )
+                                        s_cli.close()
+                                        p_ops = action_dsl.parse_actions(inf_s.text, coord_mode="norm1000")
+                                        if p_ops and "x" in p_ops[0].args and "y" in p_ops[0].args:
+                                            sx_sc, sy_sc = action_dsl.map_coords_to_screen(p_ops[0].args["x"], p_ops[0].args["y"], screen_rect, "norm1000")
+                                            tag_sc = f"0.8B · {inf_s.wall_ms:.0f}ms"
+                                    except Exception as exc_s:
+                                        _log_live(f"  [SNIPER 0.8B warn] {exc_s}")
+                                # 2) Fallback to active cloud planner (deepseek-v4.1-flash 1280x720)
+                                if sx_sc is None or sy_sc is None:
+                                    loc = active_planner.locate_visual(target=tgt, image_b64=img_b64, model_override=preset.get("cloud_model"))
+                                    if loc.get("found") and loc.get("x") is not None and loc.get("y") is not None:
+                                        sx_sc, sy_sc = action_dsl.map_coords_to_screen(float(loc["x"]), float(loc["y"]), screen_rect, "norm1000")
+                                        tag_sc = f"DS4.1 · {float(loc.get('wall_ms', 0)):.0f}ms"
+                                if sx_sc is not None and sy_sc is not None and not _is_inside_pill(sx_sc, sy_sc):
+                                    self.safety.notify_agent_cursor(sx_sc, sy_sc, grace_sec=0.45)
+                                    self.bridge.show_click_fx.emit(sx_sc, sy_sc, tag_sc, op_dry)
+                                    if not op_dry:
+                                        fast_input.fast_click(sx_sc, sy_sc, button=btn_sc, clicks=clks_sc)
+                                    _log_live(f"  -> SMART_CLICK '{tgt}' ({tag_sc}) screen=({sx_sc}, {sy_sc})")
+                                else:
+                                    _log_live(f"  -> SMART_CLICK '{tgt}' not found")
+                                continue
 
                             self.bridge.state_changed.emit("acting", f"{'DRY ' if op_dry else ''}{op.op}")
                             if op.op in ("L", "R", "D", "MID"):
@@ -2107,7 +2277,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
 
 
 def launch_skydive_ui(
-    model: str = "HYBRID",
+    model: str = "DS-4.1",
     whisper_model: str = "base",
     port: int = 8081,
     dry_run: bool = False,

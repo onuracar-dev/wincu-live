@@ -24,11 +24,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="wincu-live: Low-Latency Windows 11 Live Voice + Vision Computer-Use Dock")
     ap.add_argument(
         "--preset",
-        choices=["hybrid", "ds41", "live", "fast", "guide", "local", "local-4b", "byom", "demo"],
+        choices=["ds41", "ds-local", "local", "local-4b", "guide", "live", "hybrid", "fast", "byom", "demo"],
         default=None,
-        help="Ready-made mode preset: hybrid (Gemini Live + DeepSeek v4.1 + 0.8B Hi-Res Sniper), ds41 (100%% DeepSeek v4.1 Flash 720p), live (Gemini Live + DeepSeek v4.1, 0 VRAM), fast (Gemini Flash vision), guide (visual arrows only), local (0.8B offline 1440x810), local-4b (4B offline), byom, demo",
+        help="Ready-made mode preset: ds41 (Zero-Gemini 100%% DeepSeek v4.1 Flash + screen text replies), ds-local (Zero-Gemini DeepSeek v4.1 + local 0.8B Hi-Res Sniper), local (0.8B offline 1440x810), guide (visual arrows + text), live (Gemini Live + DeepSeek v4.1), hybrid, fast, byom, demo",
     )
-    ap.add_argument("--model", choices=["HYBRID", "DS-4.1", "G-LIVE", "G-FAST", "BYOM", "HAIKU", "LUNA", "0.8B", "4B", "DEMO"], default="HYBRID", help="Starting backend mode (default: HYBRID -> auto-falls back to G-LIVE/DS-4.1/0.8B/DEMO)")
+    ap.add_argument("--model", choices=["DS-4.1", "DS+0.8B", "HYBRID", "G-LIVE", "G-FAST", "BYOM", "HAIKU", "LUNA", "0.8B", "4B", "DEMO"], default="DS-4.1", help="Starting backend mode (default: DS-4.1 -> auto-falls back to HYBRID/G-LIVE/0.8B/DEMO)")
     ap.add_argument("--mode", choices=["drive", "guide", "dry_run"], default=None, help="Operating mode: drive (real input), guide (visual arrows/circles only), dry_run (preview)")
     ap.add_argument("--demo", action="store_true", help="Launch in Zero-Key Demo mode (0-API instant commands + Guide overlay showcase)")
     ap.add_argument("--doctor", action="store_true", help="Run readiness diagnostics (DXGI, WASAPI mic, local 0.8B, API keys) and exit")
@@ -53,13 +53,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if rep["ok"] else 1
 
     preset_map = {
-        "hybrid": ("HYBRID", None, False),
         "ds41": ("DS-4.1", None, False),
-        "live": ("G-LIVE", None, False),
-        "fast": ("G-FAST", None, False),
-        "guide": ("HYBRID", "guide", False),
+        "ds-local": ("DS+0.8B", None, False),
         "local": ("0.8B", None, False),
         "local-4b": ("4B", None, False),
+        "guide": ("DS-4.1", "guide", False),
+        "live": ("G-LIVE", None, False),
+        "hybrid": ("HYBRID", None, False),
+        "fast": ("G-FAST", None, False),
         "byom": ("BYOM", None, False),
         "demo": ("DEMO", None, True),
     }

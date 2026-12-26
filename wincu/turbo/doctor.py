@@ -52,10 +52,10 @@ def run_doctor(ping: bool = False, probe_capture: bool = True) -> dict[str, Any]
             st.close()
             checks["capture"] = {
                 "ok": True,
-                "backend": st.backend_name,
+                "backend": pkt.backend,
                 "size": [pkt.width, pkt.height],
                 "capture_ms": pkt.capture_ms,
-                "fallback_reason": st.dxgi_fallback_reason,
+                "fallback_reason": getattr(st, "dxgi_fallback_reason", None),
             }
         except Exception as exc:
             checks["capture"] = {"ok": False, "error": str(exc)[:140]}

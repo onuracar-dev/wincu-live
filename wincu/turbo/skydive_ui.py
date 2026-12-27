@@ -2008,13 +2008,18 @@ class SkydivePillWindow(QtWidgets.QWidget):
                         if not chunk_ops:
                             break
 
-                        # Anti-loop protection
-                        cur_sig = "|".join(f"{o.op}:{o.args}" for o in chunk_ops if o.op != "DONE")
+                        # Anti-loop protection (ignore WAIT duration changes so identical repeated clicks are caught!)
+                        cur_sig = "|".join(f"{o.op}:{o.args}" for o in chunk_ops if o.op not in ("DONE", "W", "SAY"))
                         if cur_sig and cur_sig == last_sig:
                             repeat_hits += 1
                             if repeat_hits >= 2:
                                 _log_live(f"ANTI-LOOP stopping repeated chunk: {cur_sig}")
+                                self.bridge.show_reply.emit("Aynı noktaya tıklama işe yaramadı, durdum — istersen hedefi biraz daha net söyle.")
                                 break
+                            history.append(
+                                f"WARNING: Previous action ({cur_sig[:90]}) had NO visible effect! "
+                                "Re-verify you used 0..999 NORMALIZED coordinates (NOT 1280x720 pixels) and try a DIFFERENT coordinate or keyboard shortcut!"
+                            )
                         else:
                             last_sig = cur_sig
                             repeat_hits = 0

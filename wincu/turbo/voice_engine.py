@@ -25,23 +25,26 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 ROOT = Path(__file__).resolve().parent.parent.parent
 WHISPER_VULKAN_EXE = ROOT / "runtime" / "whisper-vulkan" / "whisper-server.exe"
 WHISPER_MODEL_CANDIDATES = (
-    ROOT / "models" / "whisper" / "ggml-large-v3-turbo-q5_0.bin",
+    ROOT / "models" / "whisper" / "ggml-large-v3-turbo-q8_0.bin",
     ROOT / "models" / "whisper" / "ggml-large-v3-turbo.bin",
+    ROOT / "models" / "whisper" / "ggml-large-v3-turbo-q5_0.bin",
     ROOT / "models" / "whisper" / "ggml-large-v3-q5_0.bin",
     ROOT / "models" / "whisper" / "ggml-medium-q5_0.bin",
 )
 
 _HALLUCINATION_RE = re.compile(
-    r"^\s*(altyaz[ıi]\s*m\.?k\.?|altyaz[ıi].{0,24}|izledi[ğg]iniz\s+i[çc]in\s+te[şs]ekk[üu]r.*|"
-    r"abone\s+olmay[ıi]\s+unutmay[ıi]n.*|thank\s+you\s+for\s+watching.*|thanks\s+for\s+watching.*|"
-    r"subtitles\s+by.*|\[.*?\]|\(.*?\)|♪+|[\.\,\!\?\-\s]+)\s*$",
+    r"^\s*(?:(?:[çc]eviri\s+ve\s+)?altyaz[ıi].{0,32}|izledi[ğg]iniz\s+i[çc]in\s+te[şs]ekk[üu]r.*|"
+    r"abone\s+olmay[ıi]\s+unutmay[ıi]n.*|be[ğg]enmeyi\s+unutmay[ıi]n.*|"
+    r"thank\s+you\s+for\s+watching.*|thanks\s+for\s+watching.*|subtitles\s+by.*|"
+    r"(?:puh|ouch|hmm+|uh+|ah+|oh+|eh+|ha+)[\.\,\!\?\-\s]*|\[.*?\]|\(.*?\)|♪+|[\.\,\!\?\-\s]+)\s*$",
     re.IGNORECASE,
 )
 
 
 def _clean_transcript_text(raw: str) -> str:
     txt = re.sub(r"\s+", " ", (raw or "").replace("\r", " ").replace("\n", " ")).strip()
-    if not txt or _HALLUCINATION_RE.match(txt):
+    low = txt.lower()
+    if not txt or _HALLUCINATION_RE.match(txt) or "altyazı m.k" in low or "altyazi m.k" in low or "çeviri ve altyazı" in low:
         return ""
     return txt
 
@@ -98,8 +101,10 @@ class _VulkanWhisperServer:
                 str(self.port),
                 "-t",
                 "6",
+                "-bs",
+                "3",
                 "-bo",
-                "1",
+                "2",
                 "-nf",
                 "-nt",
                 "-sns",
@@ -153,7 +158,7 @@ class _VulkanWhisperServer:
                 "language": lang_arg,
                 "temperature": "0.0",
                 "response_format": "json",
-                "prompt": "Chrome, YouTube Music, Blender, Spotify, Discord, VS Code, Steam, ilk sıradaki şarkıyı aç, kapat, aç, tıkla, aşağı kaydır.",
+                "prompt": "Chrome, YouTube Music, Blender, Spotify, Discord, VS Code.",
             },
             files={"file": ("cmd.wav", wb, "audio/wav")},
             timeout=25.0,
@@ -292,8 +297,8 @@ class LocalVoiceEngine:
         whisper_model: str = "auto",  # "auto" = 100% local Vulkan GPU large-v3-turbo (if installed) else local faster-whisper "turbo"; "gemini" = opt-in cloud
         language: str | None = "tr",  # "tr" | "en" | None (auto TR+EN)
         compute_type: str = "int8",
-        silence_threshold: float = 0.012,
-        silence_end_sec: float = 0.55,
+        silence_threshold: float = 0.018,
+        silence_end_sec: float = 0.72,
         max_utterance_sec: float = 16.0,
         bt_settle_sec: float = 0.26,
         device_index: int | None = None,

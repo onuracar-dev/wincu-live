@@ -114,12 +114,12 @@ def download_whisper_vulkan(force: bool = False) -> Path:
 
     wdir = MODELS_DIR / "whisper"
     wdir.mkdir(parents=True, exist_ok=True)
-    mfile = wdir / "ggml-large-v3-turbo-q5_0.bin"
+    mfile = wdir / "ggml-large-v3-turbo-q8_0.bin"
     if mfile.exists():
         print(f"[OK] Already downloaded: {mfile.name}")
     else:
-        print("[DL] ggerganov/whisper.cpp -> ggml-large-v3-turbo-q5_0.bin (~574 MB) ...")
-        hf_hub_download(repo_id="ggerganov/whisper.cpp", filename="ggml-large-v3-turbo-q5_0.bin", local_dir=str(wdir))
+        print("[DL] ggerganov/whisper.cpp -> ggml-large-v3-turbo-q8_0.bin (~874 MB, 8-bit precision) ...")
+        hf_hub_download(repo_id="ggerganov/whisper.cpp", filename="ggml-large-v3-turbo-q8_0.bin", local_dir=str(wdir))
         print(f"[OK] Saved: {mfile}")
     return mfile
 

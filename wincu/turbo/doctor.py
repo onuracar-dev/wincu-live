@@ -84,6 +84,13 @@ def run_doctor(ping: bool = False, probe_capture: bool = True) -> dict[str, Any]
     if not srv_exe.exists() or not m08.exists():
         problems.append("Local 0.8B Vulkan sniper not installed yet — run `python setup_models.py` (optional; cloud fallback works without it).")
 
+    w_exe, w_mdl = voice_engine.find_local_vulkan_whisper()
+    checks["local_stt"] = {
+        "whisper_vulkan_exe": w_exe is not None,
+        "model_name": w_mdl.name if w_mdl else None,
+        "running_on_8082": _probe_http("http://127.0.0.1:8082/"),
+    }
+
     # 5. Local LLM Servers (Ollama / LM Studio / Chrome CDP)
     checks["local_services"] = {
         "ollama_11434": _probe_http("http://127.0.0.1:11434/api/tags"),
@@ -143,6 +150,11 @@ def format_doctor_report(rep: dict[str, Any]) -> str:
     lines.append(
         f"  Local 0.8B GPU  : vulkan_exe={'YES' if sn['llama_vulkan_exe'] else 'NO'} | "
         f"0.8B={'YES' if sn['holo_0_8b_gguf'] else 'NO'} | 4B={'YES' if sn['holo_4b_gguf'] else 'NO'} | live={sn['running_on_8081']}"
+    )
+    stt_c = c.get("local_stt") or {}
+    lines.append(
+        f"  Local STT GPU   : whisper_vulkan={'YES' if stt_c.get('whisper_vulkan_exe') else 'NO'} | "
+        f"model={stt_c.get('model_name') or 'CPU fallback'} | live={stt_c.get('running_on_8082', False)}"
     )
     ls = c["local_services"]
     lines.append(f"  Local Services  : Ollama={ls['ollama_11434']} | LMStudio={ls['lmstudio_1234']} | ChromeCDP={ls['chrome_cdp_9222']}")

@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--demo", action="store_true", help="Launch in Zero-Key Demo mode (0-API instant commands + Guide overlay showcase)")
     ap.add_argument("--doctor", action="store_true", help="Run readiness diagnostics (DXGI, WASAPI mic, local 0.8B, API keys) and exit")
     ap.add_argument("--ping", action="store_true", help="With --doctor, also send a short 16-token connectivity ping to the configured planner")
-    ap.add_argument("--stt", choices=["auto", "gemini", "turbo", "small", "medium", "base", "tiny"], default="auto", help="STT engine for DS-4.1/DS+0.8B/local: auto (Gemini 2.5 Flash ~650ms TR+EN, else local faster-whisper turbo), gemini, turbo, small, medium, base, tiny")
+    ap.add_argument("--stt", choices=["auto", "vulkan", "turbo", "small", "medium", "base", "tiny", "gemini"], default="auto", help="STT engine: auto (100%% local RX/Vulkan whisper-large-v3-turbo if installed, else local faster-whisper turbo), vulkan, turbo, small, medium, base, tiny, or gemini (opt-in cloud)")
     ap.add_argument("--port", type=int, default=8081, help="Local llama-server Vulkan port")
     ap.add_argument("--running", action="store_true", help="Attach to already-running llama-server on --port")
     ap.add_argument("--dry-run", action="store_true", help="Start in safe preview mode (draws target rings without clicking)")

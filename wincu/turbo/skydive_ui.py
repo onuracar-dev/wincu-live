@@ -1823,7 +1823,7 @@ class SkydivePillWindow(QtWidgets.QWidget):
             self._handle_emergency_stop("VOICE_STOP")
             return
 
-        stt_tag = "G-STT" if res.backend == "gemini_stt" else "STT"
+        stt_tag = "VK-STT" if res.backend == "vulkan_whisper" else ("G-STT" if res.backend == "gemini_stt" else "STT")
         self.bridge.metrics_updated.emit(f"{stt_tag} {res.stt_ms:.0f}ms")
         rt_hit = app_notes.match_routine(txt)
         if rt_hit:

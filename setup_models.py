@@ -16,6 +16,7 @@ from wincu.turbo import gemini_live, opencode_planner
 
 ROOT = Path(__file__).resolve().parent
 RUNTIME_DIR = ROOT / "runtime" / "llama-vulkan"
+WHISPER_RUNTIME_DIR = ROOT / "runtime" / "whisper-vulkan"
 MODELS_DIR = ROOT / "models"
 
 
@@ -87,11 +88,48 @@ def download_holo(size: str) -> None:
         print(f"[OK] Saved: {dst}")
 
 
+def download_whisper_vulkan(force: bool = False) -> Path:
+    """Download prebuilt Windows Vulkan whisper.cpp (whisper-server.exe / whisper-cli.exe) + large-v3-turbo-q5_0 (~574 MB)."""
+    srv = WHISPER_RUNTIME_DIR / "whisper-server.exe"
+    cli = WHISPER_RUNTIME_DIR / "whisper-cli.exe"
+    if (srv.exists() or cli.exists()) and not force:
+        print(f"[OK] Vulkan whisper.cpp already present: {WHISPER_RUNTIME_DIR}")
+    else:
+        print("[STT] Fetching Windows Vulkan whisper.cpp binaries ...")
+        with httpx.Client(timeout=120.0, follow_redirects=True) as client:
+            rel = client.get("https://api.github.com/repos/jerryshell/whisper.cpp-windows-vulkan-bin/releases/latest")
+            rel.raise_for_status()
+            match = next((a for a in rel.json().get("assets", []) if a.get("name", "").endswith(".zip")), None)
+            if not match:
+                raise RuntimeError("No .zip asset found in jerryshell/whisper.cpp-windows-vulkan-bin")
+            data = client.get(match["browser_download_url"])
+            data.raise_for_status()
+        WHISPER_RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(data.content)) as zf:
+            zf.extractall(WHISPER_RUNTIME_DIR)
+        for item in list(WHISPER_RUNTIME_DIR.rglob("*.exe")) + list(WHISPER_RUNTIME_DIR.rglob("*.dll")):
+            if item.parent != WHISPER_RUNTIME_DIR and not (WHISPER_RUNTIME_DIR / item.name).exists():
+                item.rename(WHISPER_RUNTIME_DIR / item.name)
+        print(f"[OK] Installed Vulkan whisper.cpp: {WHISPER_RUNTIME_DIR}")
+
+    wdir = MODELS_DIR / "whisper"
+    wdir.mkdir(parents=True, exist_ok=True)
+    mfile = wdir / "ggml-large-v3-turbo-q5_0.bin"
+    if mfile.exists():
+        print(f"[OK] Already downloaded: {mfile.name}")
+    else:
+        print("[DL] ggerganov/whisper.cpp -> ggml-large-v3-turbo-q5_0.bin (~574 MB) ...")
+        hf_hub_download(repo_id="ggerganov/whisper.cpp", filename="ggml-large-v3-turbo-q5_0.bin", local_dir=str(wdir))
+        print(f"[OK] Saved: {mfile}")
+    return mfile
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Download local Vulkan runtime & Holo-3.1 GGUF models for wincu-live.")
+    ap = argparse.ArgumentParser(description="Download local Vulkan runtime, Whisper large-v3-turbo Vulkan STT & Holo-3.1 GGUF models for wincu-live.")
     ap.add_argument("--with-4b", action="store_true", help="Also download Holo-3.1-4B Q4_K_M (~3.3 GB) for offline local mode")
+    ap.add_argument("--skip-whisper", action="store_true", help="Skip downloading local Vulkan Whisper large-v3-turbo STT (~574 MB)")
     ap.add_argument("--skip-runtime", action="store_true", help="Skip downloading llama.cpp Vulkan binaries")
-    ap.add_argument("--force-runtime", action="store_true", help="Re-download llama.cpp Vulkan binaries")
+    ap.add_argument("--force-runtime", action="store_true", help="Re-download Vulkan binaries")
     args = ap.parse_args(argv)
 
     if not args.skip_runtime:
@@ -99,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
     download_holo("0.8B")
     if args.with_4b:
         download_holo("4B")
+    if not args.skip_whisper:
+        download_whisper_vulkan(force=args.force_runtime)
 
     g_env = gemini_live.ensure_gemini_env_template()
     o_env = opencode_planner.ensure_env_template()

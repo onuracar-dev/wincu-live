@@ -399,6 +399,12 @@ class LocalVoiceEngine:
 
     def _transcribe_gemini(self, audio: np.ndarray, dur: float) -> TranscriptResult | None:
         """Ultra-accurate ~650 ms TR+EN speech transcription via gemini-2.5-flash (thinking_budget=0)."""
+        # Instant 0 ms acoustic energy gate — never send pure silence to the API!
+        rms = float(np.sqrt(np.mean(audio * audio))) if len(audio) else 0.0
+        peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+        if rms < 0.008 or peak < 0.025:
+            return TranscriptResult(text="", stt_ms=0.0, audio_sec=dur, language=self.language or "auto", backend="gemini_stt")
+
         client = self._get_gemini_client()
         if client is None:
             return None
@@ -408,20 +414,20 @@ class LocalVoiceEngine:
 
             wav_bytes = _float32_to_wav_bytes(audio, self.TARGET_SR)
             lang_hint = (
-                "Primary spoken language is Turkish (mixed with English app/tech names like Chrome, YouTube Music, Blender, Spotify, Discord, VS Code, Steam)."
+                "Language: Turkish (may include English tech/app words)."
                 if self.language == "tr"
                 else (
-                    "Primary spoken language is English."
+                    "Language: English."
                     if self.language == "en"
-                    else "Spoken language is Turkish or English (understand tech/app names accurately)."
+                    else "Language: Turkish or English."
                 )
             )
             prompt = (
-                "You are a strict Windows 11 desktop voice-command transcriber.\n"
-                f"{lang_hint}\n"
-                "Transcribe ONLY clear human speech verbatim with proper spelling and punctuation.\n"
-                "Ignore background music, clicks, coughs, sighs, or mic noise — if there is no clear human speech, output an EMPTY string.\n"
-                "Output ONLY the spoken words. No quotes, no labels, no explanation."
+                f"Transcribe the exact human speech in this audio clip. {lang_hint}\n"
+                "STRICT RULES:\n"
+                "- Output ONLY the exact words clearly spoken by a human.\n"
+                "- NEVER invent, guess, or hallucinate words if the audio is silent, static, noise, clicks, breathing, or background music.\n"
+                "- If there is NO clear human speech, output exactly: NO_SPEECH"
             )
             resp = client.models.generate_content(
                 model=self._gemini_stt_model,
@@ -433,8 +439,8 @@ class LocalVoiceEngine:
                 ),
             )
             text = (resp.text or "").strip().strip('"').strip("'").strip()
-            # Filter sentinel noise replies if model outputs literal empty markers
-            if text.lower() in ("", "empty", "(empty)", "[silence]", "[no speech]", "none", "null"):
+            low = text.lower().replace("_", " ").strip(".! ")
+            if not text or "no speech" in low or low in ("empty", "(empty)", "[silence]", "silence", "none", "null"):
                 text = ""
             stt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             return TranscriptResult(
